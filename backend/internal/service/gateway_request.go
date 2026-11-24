@@ -1143,24 +1143,11 @@ func removeThinkingDependentContextStrategies(body []byte) []byte {
 	return body
 }
 
-// anthropicBetaContextManagementToken 是 context_management 字段受的 beta token。
-// 与 claude.BetaContextManagement 保持一致；在本文件本地定义以避免震荡
-// claude package 的该常量含义。
-const anthropicBetaContextManagementToken = "context-management-2025-06-27"
-
 // sanitizeAnthropicBodyForBetaTokens 是对 Anthropic 直连路径上 body↔beta header
 // **能力维度**对称约束的统一实现，与 Bedrock 路径的
 // `sanitizeBedrockFieldsForBetaTokens` 对称。
 //
-// 问题场景：
-//   - context_management 是 Claude Code CLI 2.1.87+ 默认携带的 beta 字段
-//     （含 clear_thinking_20251015 等清理策略）
-//   - 其被 Anthropic 上游接受的前提是 anthropic-beta header 含
-//     `context-management-2025-06-27`
-//   - 若两侧不一致上游 Pydantic schema 拒收：
-//     "context_management: Extra inputs are not permitted"
-//
-// fallbacks 场景（与 context_management 同构）：
+// fallbacks 场景（同样属于 beta-gated body fields）：
 //   - `fallbacks` / `fallback_credit_token` 是 beta Messages API 的
 //     server-side refusal fallback 字段；标准 Messages schema 没有它们，
 //     客户端（Claude Code / SDK / OpenCode 等）最近开始默认透传
@@ -1190,9 +1177,10 @@ const anthropicBetaContextManagementToken = "context-management-2025-06-27"
 //     body 字段与 header 不对称 → 上游报 "output_config: Extra inputs are not permitted"
 //   - 缺 token 时净化消息级 output_config（详见 stripAnthropicMessageOutputConfigUnlessBeta）
 //
-// 本函数按最终发送的 anthropic-beta header 决定是否保留 body 中的上述字段：
+// 本函数按最终发送的 anthropic-beta header 决定是否保留 body 中的以下字段：
 // 缺对应 beta token → strip；客户端 header 已带对应 beta → 保留（不过度删除）。
-// 这将限制完全建立在 "能力维度" 上，与 model 名 / token type / mimicry 子路径无关。
+// context_management 保留原始请求内容，不由此函数删除。
+// 其他字段的限制完全建立在 "能力维度" 上，与 model 名 / token type / mimicry 子路径无关。
 //
 // 调用约束：必须在 CCH 签名之前调用，否则签名 hash 与最终 body
 // 不一致，上游会以 third-party 拒收。
@@ -1205,13 +1193,6 @@ func sanitizeAnthropicBodyForBetaTokens(body []byte, anthropicBetaHeader string)
 	}
 
 	changed := false
-
-	// context_management：需要 context-management beta。
-	if b, deleted := stripAnthropicBodyFieldUnlessBeta(
-		body, "context_management", anthropicBetaHeader, anthropicBetaContextManagementToken,
-	); deleted {
-		body, changed = b, true
-	}
 
 	// thinking.block_binding：需要 thinking-binding-controls beta。
 	if b, deleted := stripAnthropicBodyFieldUnlessBeta(
