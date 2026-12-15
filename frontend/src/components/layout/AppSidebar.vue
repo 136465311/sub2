@@ -199,6 +199,7 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
+import { poolDashboardAPI, type PoolDashboardAccess } from '@/api/poolDashboard'
 
 interface NavItem {
   path: string
@@ -245,6 +246,24 @@ const authStore = useAuthStore()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
+const poolDashboardAccess = ref<PoolDashboardAccess[]>([])
+const refreshPoolDashboardAccess = async () => {
+  if (!authStore.isAuthenticated) {
+    poolDashboardAccess.value = []
+    return
+  }
+  try {
+    poolDashboardAccess.value = await poolDashboardAPI.access()
+  } catch {
+    poolDashboardAccess.value = []
+  }
+}
+const handlePoolDashboardAccessUpdated = () => void refreshPoolDashboardAccess()
+const poolDashboardNavItems = computed(() => poolDashboardAccess.value.map((entry): NavItem => ({
+  path: `/pool-dashboard/${entry.group_id}`,
+  label: poolDashboardAccess.value.length === 1 ? t('nav.poolDashboard') : entry.group_name,
+  icon: GlobeIcon,
+})))
 
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
 const mobileOpen = computed(() => appStore.mobileOpen)
@@ -756,6 +775,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
     { path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon, featureFlag: flagMCP },
+    ...poolDashboardNavItems.value,
     ...customMenuItemsForUser.value.map((item): NavItem => ({
       path: `/custom/${item.id}`,
       label: item.label,
@@ -978,8 +998,11 @@ watch(
   { immediate: true }
 )
 
+watch(() => authStore.isAuthenticated, () => void refreshPoolDashboardAccess(), { immediate: true })
+
 onMounted(() => {
   void refreshBatchImageAccess()
+  window.addEventListener('pool-dashboard-access-updated', handlePoolDashboardAccessUpdated)
   if (isAdmin.value) {
     adminSettingsStore.fetch()
   }
@@ -994,6 +1017,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('pool-dashboard-access-updated', handlePoolDashboardAccessUpdated)
   if (sidebarNavRef.value) {
     appStore.sidebarScrollTop = sidebarNavRef.value.scrollTop
   }

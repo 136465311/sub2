@@ -391,6 +391,14 @@
                 <span class="text-xs">{{ t("common.edit") }}</span>
               </button>
               <button
+                @click="openPoolDashboardGrantModal(row)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                :title="t('poolDashboard.grantTitle', { group: row.name })"
+              >
+                <Icon name="users" size="sm" />
+                <span class="text-xs">{{ t("poolDashboard.grantButton") }}</span>
+              </button>
+              <button
                 v-if="!authStore.isSimpleMode"
                 data-testid="group-duplicate"
                 :title="
@@ -4188,6 +4196,13 @@
       @close="showRPMOverridesModal = false"
       @success="loadGroups"
     />
+
+    <PoolDashboardGrantModal
+      :show="showPoolGrantModal"
+      :group-id="poolGrantGroup?.id ?? null"
+      :group-name="poolGrantGroup?.name ?? ''"
+      @close="showPoolGrantModal = false"
+    />
   </AppLayout>
 </template>
 
@@ -4231,6 +4246,7 @@ import Icon from "@/components/icons/Icon.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
+import PoolDashboardGrantModal from "@/components/admin/group/PoolDashboardGrantModal.vue";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
@@ -4777,7 +4793,13 @@ const showRateMultipliersModal = ref(false);
 const rateMultipliersGroup = ref<AdminGroup | null>(null);
 const showRPMOverridesModal = ref(false);
 const rpmOverridesGroup = ref<AdminGroup | null>(null);
+const showPoolGrantModal = ref(false);
+const poolGrantGroup = ref<AdminGroup | null>(null);
 const sortableGroups = ref<AdminGroup[]>([]);
+const openPoolDashboardGrantModal = (group: AdminGroup) => {
+  poolGrantGroup.value = group;
+  showPoolGrantModal.value = true;
+};
 type ConcreteGroupPlatform = Exclude<GroupPlatform, "composite">;
 type CompositeRouteFormState = {
   public_model: string;

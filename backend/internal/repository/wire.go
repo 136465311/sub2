@@ -82,6 +82,7 @@ var ProviderSet = wire.NewSet(
 	NewAnnouncementRepository,
 	NewAnnouncementReadRepository,
 	NewUsageLogRepository,
+	ProvidePoolDashboardGrantRepository,
 	NewUsageBillingRepository,
 	NewBatchImageRepository,
 	NewGeminiCachedContentRepository,
@@ -176,6 +177,10 @@ var ProviderSet = wire.NewSet(
 	ProvideSQLDB,
 	ProvideRedis,
 )
+
+func ProvidePoolDashboardGrantRepository(db *sql.DB) service.PoolDashboardGrantRepository {
+	return NewPoolDashboardRepository(db)
+}
 
 // ProvideEnt 为依赖注入提供 Ent 客户端。
 //

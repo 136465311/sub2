@@ -44,6 +44,10 @@ func RegisterAdminRoutes(
 
 		// 分组管理
 		registerGroupRoutes(admin, h)
+		if h.PoolDashboard != nil {
+			admin.GET("/groups/:id/pool-dashboard-grants", h.PoolDashboard.AdminListGrants)
+			admin.PUT("/groups/:id/pool-dashboard-grants", h.PoolDashboard.AdminReplaceGrants)
+		}
 
 		// 账号管理
 		registerAccountRoutes(admin, h, stepUpAuth)

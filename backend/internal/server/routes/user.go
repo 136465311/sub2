@@ -29,6 +29,11 @@ func RegisterUserRoutes(
 		user := authenticated.Group("/user")
 		{
 			user.GET("/profile", h.User.GetProfile)
+			if h.PoolDashboard != nil {
+				user.GET("/pool-dashboard/access", h.PoolDashboard.ListAccess)
+				user.GET("/pool-dashboard/:groupId/usage", panelRateLimiter.Heavy(), h.PoolDashboard.Usage)
+				user.POST("/pool-dashboard/:groupId/trace", panelRateLimiter.Heavy(), h.PoolDashboard.Trace)
+			}
 			if h.MCPOAuth != nil {
 				user.GET("/mcp/config", h.MCPOAuth.ConnectionConfig)
 				user.GET("/mcp/grants", h.MCPOAuth.ListGrants)
