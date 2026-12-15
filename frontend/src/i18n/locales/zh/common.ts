@@ -170,6 +170,7 @@ export default {
     aiImage: '图片生成',
     batchImage: '批量生图',
     usage: '使用记录',
+    profitAnalysis: '利润分析',
     redeem: '兑换',
     affiliate: '邀请返利',
     affiliateManagement: '邀请返利',

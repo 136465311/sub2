@@ -170,6 +170,7 @@ export default {
     aiImage: 'AI Image',
     batchImage: 'Batch Images',
     usage: 'Usage',
+    profitAnalysis: 'Profit Analysis',
     redeem: 'Redeem',
     affiliate: 'Affiliate Rebates',
     affiliateManagement: 'Affiliate Rebates',

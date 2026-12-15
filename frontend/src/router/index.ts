@@ -697,6 +697,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/profit-analysis',
+    name: 'AdminProfitAnalysis',
+    component: () => import('@/views/admin/ProfitAnalysisView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Profit Analysis',
+      titleKey: 'admin.profitAnalysis.title',
+      descriptionKey: 'admin.profitAnalysis.description'
+    }
+  },
+  {
     path: '/admin/affiliates',
     redirect: '/admin/affiliates/invites'
   },
