@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+TARGET=${1:?usage: ROLLBACK.sh <target-copy>}
+BASE_DIR=/opt/sub2-runtime
+BACKUPS=$BASE_DIR/bluegreen-backups
+
+if [[ -f "${TARGET}.baseline" ]]; then
+  cp -af "${TARGET}.baseline" "$TARGET"
+  echo "restored=$TARGET"
+else
+  rm -f -- "$TARGET"
+  echo "restored=absent:$TARGET"
+fi
+
+if [[ "$TARGET" == "$BASE_DIR/bluegreen.sh" || "$TARGET" == /usr/local/sbin/sub2api-bluegreen ]]; then
+  docker rm -f sub2api-green >/dev/null 2>&1 || true
+  latest=$(find "$BACKUPS" -maxdepth 1 -type f -name 'Caddyfile.before-bluegreen.*' -printf '%T@ %p\n' 2>/dev/null | sort -nr | awk 'NR==1{print $2}')
+  if [[ -n "$latest" && -f "$latest" ]]; then
+    cp -af "$latest" /etc/caddy/Caddyfile
+    caddy validate --config /etc/caddy/Caddyfile >/dev/null
+    systemctl reload caddy
+    echo "caddy_restored=$latest"
+  fi
+  rm -f /usr/local/sbin/sub2api-bluegreen "$BASE_DIR/bluegreen.state" "$BASE_DIR/bluegreen.env" "$BASE_DIR/bluegreen.lock"
+fi

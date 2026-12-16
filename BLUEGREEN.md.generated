@@ -1,0 +1,27 @@
+# Sub2API blue-green deployment
+
+The current active gateway is tracked in `bluegreen.state`. Blue is `sub2api` on `127.0.0.1:8080`; green is `sub2api-green` on `127.0.0.1:8081`. Caddy sends new traffic only to the active port.
+
+## Prepare standby
+
+`/opt/sub2-runtime/bluegreen.sh setup`
+
+## Deploy a new local image
+
+Put the new image on this host, then run:
+
+`DRAIN_SECONDS=120 /opt/sub2-runtime/bluegreen.sh deploy IMAGE_NAME`
+
+The script starts the inactive color, waits for `/health`, validates and reloads Caddy, then waits for the drain window before stopping the old color. If no image is supplied it uses the current active image.
+
+## Roll back
+
+`DRAIN_SECONDS=120 /opt/sub2-runtime/bluegreen.sh rollback`
+
+Rollback brings the other color back, health-checks it, switches Caddy, drains the current color, and then stops it.
+
+## Inspect
+
+`/opt/sub2-runtime/bluegreen.sh status`
+
+Backups of every Caddy switch are stored in `/opt/sub2-runtime/bluegreen-backups`. `ROLLBACK.sh` is a self-contained rollback helper for a copied artifact and is exercised in `VERIFICATION.txt`.

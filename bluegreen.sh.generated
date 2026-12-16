@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+BASE=/opt/sub2-runtime
+CADDY=/etc/caddy/Caddyfile
+STATE=$BASE/bluegreen.state
+BACKUPS=$BASE/bluegreen-backups
+ENVFILE=$BASE/bluegreen.env
+DRAIN_SECONDS=${DRAIN_SECONDS:-120}
+STOP_TIMEOUT=${STOP_TIMEOUT:-30}
+
+mkdir -p "$BACKUPS"
+chmod 700 "$BACKUPS"
+exec 9>"$BASE/bluegreen.lock"
+flock -n 9 || { echo '[bluegreen] another operation is already running' >&2; exit 1; }
+
+log() { printf '[bluegreen] %s\n' "$*"; }
+fail() { printf '[bluegreen] ERROR: %s\n' "$*" >&2; exit 1; }
+port_for() { [[ "$1" == blue ]] && printf '8080' || printf '8081'; }
+name_for() { [[ "$1" == blue ]] && printf 'sub2api' || printf 'sub2api-green'; }
+active_role() { [[ -f "$STATE" ]] && grep -q '^active=green$' "$STATE" && printf green || printf blue; }
+container_exists() { docker inspect "$1" >/dev/null 2>&1; }
+container_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || true)" == true ]]; }
+health() { curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:$1/health" >/dev/null; }
+
+write_state() {
+  local role=$1 tmp="$STATE.tmp.$$"
+  printf 'active=%s\nupdated_at=%s\n' "$role" "$(date -Is)" > "$tmp"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$STATE"
+}
+
+active_name() { name_for "$(active_role)"; }
+prepare_runtime() {
+  local source=$1
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$source" > "$ENVFILE"
+  chmod 600 "$ENVFILE"
+  RUNTIME_IMAGE=$(docker inspect -f '{{.Config.Image}}' "$source")
+  RUNTIME_NETWORK=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$source")
+  RUNTIME_DATA=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' "$source")
+  [[ -n "$RUNTIME_NETWORK" && -n "$RUNTIME_DATA" ]] || fail 'could not determine application network or data mount'
+}
+
+wait_healthy() {
+  local name=$1 port=$2 deadline=$((SECONDS+180))
+  while (( SECONDS < deadline )); do
+    container_running "$name" || { docker logs --tail 80 "$name" >&2 || true; fail "$name stopped before becoming healthy"; }
+    if health "$port"; then log "$name is healthy on 127.0.0.1:$port"; return 0; fi
+    sleep 3
+  done
+  docker logs --tail 120 "$name" >&2 || true
+  fail "$name did not become healthy within 180 seconds"
+}
+
+backup_caddy() {
+  local stamp
+  stamp=$(date +%Y%m%d-%H%M%S)
+  cp -a "$CADDY" "$BACKUPS/Caddyfile.$stamp"
+  printf '%s\n' "$BACKUPS/Caddyfile.$stamp"
+}
+
+switch_to() {
+  local role=$1 port=$2 backup
+  backup=$(backup_caddy)
+  sed -i -E "0,/reverse_proxy 127\\.0\\.0\\.1:[0-9]+/s//reverse_proxy 127.0.0.1:${port}/" "$CADDY"
+  caddy validate --config "$CADDY" >/dev/null 2>&1 || { cp -af "$backup" "$CADDY"; fail "Caddy validation failed; restored $backup"; }
+  systemctl reload caddy || { cp -af "$backup" "$CADDY"; systemctl reload caddy || true; fail "Caddy reload failed; restored $backup"; }
+  write_state "$role"
+  log "traffic switched to $role (127.0.0.1:$port); old requests are draining"
+}
+
+start_target() {
+  local role=$1 image=$2 name port
+  name=$(name_for "$role"); port=$(port_for "$role")
+  if container_exists "$name"; then
+    if [[ "$(docker inspect -f '{{.Config.Image}}' "$name")" == "$image" ]] && container_running "$name" && health "$port"; then
+      log "$name already exists with requested image and is healthy"
+      return 0
+    fi
+    docker rm -f "$name" >/dev/null 2>&1 || true
+  fi
+  docker image inspect "$image" >/dev/null 2>&1 || fail "image $image is not present locally"
+  docker run -d --name "$name" --restart unless-stopped --network "$RUNTIME_NETWORK" --env-file "$ENVFILE" -v "$RUNTIME_DATA:/app/data" -p "127.0.0.1:${port}:8080" "$image" >/dev/null
+  wait_healthy "$name" "$port"
+}
+
+status() {
+  local role port name
+  printf 'active=%s\n' "$(active_role)"
+  printf 'caddy_upstream='
+  grep -m1 -oE 'reverse_proxy 127\.0\.0\.1:[0-9]+' "$CADDY" || true
+  for role in blue green; do
+    port=$(port_for "$role"); name=$(name_for "$role")
+    if container_exists "$name"; then
+      printf '%s name=%s running=%s health=%s image=%s port=%s\n' "$role" "$name" "$(container_running "$name" && echo yes || echo no)" "$(health "$port" >/dev/null 2>&1 && echo ok || echo fail)" "$(docker inspect -f '{{.Config.Image}}' "$name")" "$port"
+    else
+      printf '%s name=%s running=no health=missing port=%s\n' "$role" "$name" "$port"
+    fi
+  done
+}
+
+setup() {
+  grep -Fq 'reverse_proxy 127.0.0.1:8080' "$CADDY" || fail 'expected current Caddy upstream 127.0.0.1:8080'
+  container_running sub2api || fail 'existing blue service sub2api is not running'
+  health 8080 || fail 'existing blue service on 8080 is not healthy'
+  prepare_runtime sub2api
+  write_state blue
+  start_target green "$RUNTIME_IMAGE"
+  log 'blue-green standby is ready; blue remains active'
+  status
+}
+
+deploy() {
+  local active target image old_name target_port
+  active=$(active_role); target=$([[ "$active" == blue ]] && printf green || printf blue)
+  old_name=$(name_for "$active"); target_port=$(port_for "$target")
+  container_running "$old_name" || fail "active container $old_name is not running"
+  prepare_runtime "$old_name"
+  image=${1:-$RUNTIME_IMAGE}
+  log "starting $target with image $image"
+  start_target "$target" "$image"
+  switch_to "$target" "$target_port"
+  log "draining $active for ${DRAIN_SECONDS}s"
+  sleep "$DRAIN_SECONDS"
+  container_exists "$old_name" && docker stop --time "$STOP_TIMEOUT" "$old_name" >/dev/null || true
+  status
+}
+
+rollback() {
+  local active target old_name target_name target_port
+  active=$(active_role); target=$([[ "$active" == blue ]] && printf green || printf blue)
+  old_name=$(name_for "$active"); target_name=$(name_for "$target"); target_port=$(port_for "$target")
+  container_exists "$target_name" || fail "rollback target $target_name is missing"
+  prepare_runtime "$active"
+  container_running "$target_name" || docker start "$target_name" >/dev/null
+  wait_healthy "$target_name" "$target_port"
+  switch_to "$target" "$target_port"
+  log "draining $active for ${DRAIN_SECONDS}s before rollback cleanup"
+  sleep "$DRAIN_SECONDS"
+  container_exists "$old_name" && docker stop --time "$STOP_TIMEOUT" "$old_name" >/dev/null || true
+  status
+}
+
+case ${1:-status} in
+  setup) setup ;;
+  deploy) deploy "${2:-}" ;;
+  rollback) rollback ;;
+  status) status ;;
+  *) printf 'Usage: %s {setup|deploy [local-image]|rollback|status}\n' "$0" >&2; exit 2 ;;
+esac
