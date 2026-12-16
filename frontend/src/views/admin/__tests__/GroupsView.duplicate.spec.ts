@@ -231,6 +231,25 @@ describe('GroupsView duplicate action', () => {
     wrapper.unmount()
   })
 
+  it('shows pool dashboard grants only for ccmax纯血号池', async () => {
+    listGroups.mockResolvedValueOnce({
+      items: [
+        sourceGroup,
+        { ...sourceGroup, id: 43, name: 'ccmax纯血号池' }
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const grantButtons = wrapper.findAll('button').filter(button => button.text() === 'poolDashboard.grantButton')
+    expect(grantButtons).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('hides advanced group actions in simple mode', async () => {
     authState.isSimpleMode = true
     const compositeGroup = { ...sourceGroup, platform: 'composite' }

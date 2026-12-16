@@ -133,3 +133,27 @@ func (r *usageLogRepository) FindUpstreamRequestID(ctx context.Context, requestI
 	}
 	return upstream.String, true, rows.Err()
 }
+
+func (r *usageLogRepository) FindUpstreamRequestIDInGroup(ctx context.Context, requestID string, groupID int64) (string, bool, error) {
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT upstream_request_id
+		FROM usage_logs
+		WHERE request_id = $1 AND group_id = $2
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`, requestID, groupID)
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", false, err
+		}
+		return "", false, nil
+	}
+	var upstream sql.NullString
+	if err := rows.Scan(&upstream); err != nil {
+		return "", false, err
+	}
+	return upstream.String, true, rows.Err()
+}

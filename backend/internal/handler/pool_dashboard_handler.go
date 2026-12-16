@@ -26,7 +26,8 @@ func (h *PoolDashboardHandler) ListAccess(c *gin.Context) {
 		response.Unauthorized(c, "请先登录")
 		return
 	}
-	access, err := h.service.ListAccess(c.Request.Context(), subject.UserID)
+	role, _ := middleware.GetUserRoleFromContext(c)
+	access, err := h.service.ListAccess(c.Request.Context(), subject.UserID, role == service.RoleAdmin)
 	if err != nil {
 		writePoolDashboardError(c, err)
 		return
@@ -53,7 +54,8 @@ func (h *PoolDashboardHandler) Usage(c *gin.Context) {
 		}
 		fresh = true
 	}
-	data, err := h.service.Usage(c.Request.Context(), subject.UserID, groupID, fresh)
+	role, _ := middleware.GetUserRoleFromContext(c)
+	data, err := h.service.Usage(c.Request.Context(), subject.UserID, groupID, fresh, role == service.RoleAdmin)
 	if err != nil {
 		writePoolDashboardError(c, err)
 		return
@@ -81,7 +83,8 @@ func (h *PoolDashboardHandler) Trace(c *gin.Context) {
 		return
 	}
 	body.RequestID = strings.TrimSpace(body.RequestID)
-	data, err := h.service.Trace(c.Request.Context(), subject.UserID, groupID, body.RequestID, body.IncludeBody)
+	role, _ := middleware.GetUserRoleFromContext(c)
+	data, err := h.service.Trace(c.Request.Context(), subject.UserID, groupID, body.RequestID, body.IncludeBody, role == service.RoleAdmin)
 	if err != nil {
 		writePoolDashboardError(c, err)
 		return

@@ -391,6 +391,7 @@
                 <span class="text-xs">{{ t("common.edit") }}</span>
               </button>
               <button
+                v-if="row.name === 'ccmax纯血号池'"
                 @click="openPoolDashboardGrantModal(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
                 :title="t('poolDashboard.grantTitle', { group: row.name })"

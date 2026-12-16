@@ -12,11 +12,12 @@ import (
 type poolDashboardGrantStub struct {
 	allow     bool
 	allowBody bool
+	access    []PoolDashboardAccess
 	replaces  *int
 }
 
 func (s poolDashboardGrantStub) ListAccessByUser(context.Context, int64) ([]PoolDashboardAccess, error) {
-	return nil, nil
+	return s.access, nil
 }
 func (s poolDashboardGrantStub) HasAccess(context.Context, int64, int64) (bool, bool, error) {
 	return s.allow, s.allowBody, nil
@@ -31,10 +32,25 @@ func (s poolDashboardGrantStub) ReplaceGrants(context.Context, int64, []int64, [
 	return nil
 }
 
-type poolDashboardGroupStub struct{ GroupRepository }
+type poolDashboardGroupStub struct {
+	GroupRepository
+	name   string
+	groups []Group
+}
 
-func (poolDashboardGroupStub) GetByID(_ context.Context, id int64) (*Group, error) {
-	return &Group{ID: id, Name: "pool"}, nil
+func (s poolDashboardGroupStub) GetByID(_ context.Context, id int64) (*Group, error) {
+	name := s.name
+	if name == "" {
+		name = PoolDashboardGroupName
+	}
+	return &Group{ID: id, Name: name}, nil
+}
+
+func (s poolDashboardGroupStub) ListActive(context.Context) ([]Group, error) {
+	if s.groups != nil {
+		return s.groups, nil
+	}
+	return []Group{{ID: 3, Name: PoolDashboardGroupName}}, nil
 }
 
 type poolDashboardAccountStub struct {
@@ -48,11 +64,19 @@ func (s poolDashboardAccountStub) ListByGroup(context.Context, int64) ([]Account
 
 type poolDashboardUsageLookupStub struct {
 	UsageLogRepository
-	requestID string
-	found     bool
+	requestID        string
+	found            bool
+	groupLookupCalls *int
 }
 
 func (s poolDashboardUsageLookupStub) FindUpstreamRequestID(context.Context, string, int64, int64) (string, bool, error) {
+	return s.requestID, s.found, nil
+}
+
+func (s poolDashboardUsageLookupStub) FindUpstreamRequestIDInGroup(context.Context, string, int64) (string, bool, error) {
+	if s.groupLookupCalls != nil {
+		(*s.groupLookupCalls)++
+	}
 	return s.requestID, s.found, nil
 }
 
@@ -72,7 +96,7 @@ func poolDashboardResponse(status int, body string) *http.Response {
 }
 
 func newPoolDashboardTestService(grants PoolDashboardGrantRepository, accounts []Account, usageRepo UsageLogRepository, roundTrip poolDashboardRoundTripper) *PoolDashboardService {
-	svc := NewPoolDashboardService(grants, poolDashboardAccountStub{accounts: accounts}, nil, usageRepo)
+	svc := NewPoolDashboardService(grants, poolDashboardAccountStub{accounts: accounts}, poolDashboardGroupStub{}, usageRepo)
 	if roundTrip != nil {
 		svc.client = &http.Client{Transport: roundTrip}
 	}
@@ -123,12 +147,67 @@ func TestPoolDashboardUsageRequiresGrantAndUsesAccountKeyServerSide(t *testing.T
 		}
 		return poolDashboardResponse(http.StatusOK, `{"ok":true,"data":{"accounts":[{"status":"running"}]}}`), nil
 	})
-	got, err := service.Usage(context.Background(), 8, 3, true)
+	got, err := service.Usage(context.Background(), 8, 3, true, false)
 	if err != nil {
 		t.Fatalf("usage returned error: %v", err)
 	}
 	if !called || strings.Contains(string(got), "sk-vm-pool-secret") || !strings.Contains(string(got), `"status":"running"`) {
 		t.Fatalf("unexpected result/call state: called=%v data=%s", called, got)
+	}
+}
+
+func TestPoolDashboardAccessIsScopedToConfiguredGroupAndAdminIsImplicitlyGranted(t *testing.T) {
+	grants := poolDashboardGrantStub{access: []PoolDashboardAccess{
+		{GroupID: 3, GroupName: PoolDashboardGroupName},
+		{GroupID: 9, GroupName: "another group"},
+	}}
+	svc := NewPoolDashboardService(grants, nil, poolDashboardGroupStub{groups: []Group{
+		{ID: 3, Name: PoolDashboardGroupName},
+		{ID: 9, Name: "another group"},
+	}}, nil)
+
+	userAccess, err := svc.ListAccess(context.Background(), 8, false)
+	if err != nil || len(userAccess) != 1 || userAccess[0].GroupID != 3 {
+		t.Fatalf("regular user should only see the configured group, access=%+v err=%v", userAccess, err)
+	}
+
+	adminAccess, err := svc.ListAccess(context.Background(), 1, true)
+	if err != nil || len(adminAccess) != 1 || adminAccess[0].GroupID != 3 || !adminAccess[0].AllowBody {
+		t.Fatalf("admin should receive implicit full access to the configured group, access=%+v err=%v", adminAccess, err)
+	}
+}
+
+func TestPoolDashboardAdminCanReadWithoutGrantAndOtherGroupsAreRejected(t *testing.T) {
+	account := Account{Credentials: map[string]any{"base_url": "https://vm.token5.vip", "api_key": "sk-vm-pool-secret"}}
+	admin := newPoolDashboardTestService(poolDashboardGrantStub{}, []Account{account}, nil, func(*http.Request) (*http.Response, error) {
+		return poolDashboardResponse(http.StatusOK, `{"ok":true,"data":{}}`), nil
+	})
+	if _, err := admin.Usage(context.Background(), 1, 3, false, true); err != nil {
+		t.Fatalf("admin should read the configured group without a grant, got %v", err)
+	}
+
+	other := NewPoolDashboardService(poolDashboardGrantStub{allow: true}, poolDashboardAccountStub{accounts: []Account{account}}, poolDashboardGroupStub{name: "another group"}, nil)
+	if _, err := other.Usage(context.Background(), 8, 9, false, false); err != ErrGroupNotFound {
+		t.Fatalf("other groups should be outside the pool dashboard scope, got %v", err)
+	}
+}
+
+func TestPoolDashboardAdminTraceLooksUpRequestsAcrossTheGroup(t *testing.T) {
+	groupLookupCalls := 0
+	usage := poolDashboardUsageLookupStub{requestID: "req_provider-id", found: true, groupLookupCalls: &groupLookupCalls}
+	service := newPoolDashboardTestService(poolDashboardGrantStub{}, []Account{{Credentials: map[string]any{
+		"base_url": "https://vm.token5.vip", "api_key": "sk-vm-pool-secret",
+	}}}, usage, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/messages/req_provider-id" {
+			t.Errorf("admin request mapping did not resolve the upstream ID: %s", req.URL.Path)
+		}
+		return poolDashboardResponse(http.StatusOK, `{"ok":true,"data":{"traces":[]}}`), nil
+	})
+	if _, err := service.Trace(context.Background(), 1, 3, "platform-local-id", false, true); err != nil {
+		t.Fatalf("admin trace failed: %v", err)
+	}
+	if groupLookupCalls != 1 {
+		t.Fatalf("admin trace should use the group-scoped request lookup, calls=%d", groupLookupCalls)
 	}
 }
 
@@ -154,7 +233,7 @@ func TestPoolDashboardTraceMapsLocalRequestAndRestrictsBody(t *testing.T) {
 			return poolDashboardResponse(http.StatusNotFound, `{"ok":false}`), nil
 		}
 	})
-	got, err := service.Trace(context.Background(), 8, 3, "platform-local-id", true)
+	got, err := service.Trace(context.Background(), 8, 3, "platform-local-id", true, false)
 	if err != nil {
 		t.Fatalf("trace returned error: %v", err)
 	}
@@ -170,17 +249,17 @@ func TestPoolDashboardTraceDeniesBodyWithoutGrantAndRejectsMultipleAccounts(t *t
 		called = true
 		return poolDashboardResponse(http.StatusOK, `{"ok":true,"data":{}}`), nil
 	})
-	if _, err := withoutBody.Trace(context.Background(), 8, 3, "request-id", true); err != ErrPoolDashboardBodyDenied || called {
+	if _, err := withoutBody.Trace(context.Background(), 8, 3, "request-id", true, false); err != ErrPoolDashboardBodyDenied || called {
 		t.Fatalf("body access should be rejected before upstream call, err=%v called=%v", err, called)
 	}
 
 	multiple := newPoolDashboardTestService(poolDashboardGrantStub{allow: true}, []Account{account, account}, nil, nil)
-	if _, err := multiple.Usage(context.Background(), 8, 3, false); err != ErrPoolDashboardNoAccount {
+	if _, err := multiple.Usage(context.Background(), 8, 3, false, false); err != ErrPoolDashboardNoAccount {
 		t.Fatalf("expected single-account invariant error, got %v", err)
 	}
 
 	denied := newPoolDashboardTestService(poolDashboardGrantStub{}, []Account{account}, nil, nil)
-	if _, err := denied.Usage(context.Background(), 8, 3, false); err != ErrPoolDashboardDenied {
+	if _, err := denied.Usage(context.Background(), 8, 3, false, false); err != ErrPoolDashboardDenied {
 		t.Fatalf("expected grant check to deny usage, got %v", err)
 	}
 }

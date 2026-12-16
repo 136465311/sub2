@@ -24,6 +24,7 @@ var (
 )
 
 const (
+	PoolDashboardGroupName     = "ccmax纯血号池"
 	poolDashboardUpstreamHost  = "vm.token5.vip"
 	poolDashboardResponseLimit = 8 << 20
 )
@@ -54,6 +55,10 @@ type PoolDashboardRequestLookup interface {
 	FindUpstreamRequestID(ctx context.Context, requestID string, userID, groupID int64) (string, bool, error)
 }
 
+type PoolDashboardGroupRequestLookup interface {
+	FindUpstreamRequestIDInGroup(ctx context.Context, requestID string, groupID int64) (string, bool, error)
+}
+
 type PoolDashboardService struct {
 	grantRepo   PoolDashboardGrantRepository
 	accountRepo AccountRepository
@@ -75,8 +80,31 @@ func NewPoolDashboardService(grantRepo PoolDashboardGrantRepository, accountRepo
 	}
 }
 
-func (s *PoolDashboardService) ListAccess(ctx context.Context, userID int64) ([]PoolDashboardAccess, error) {
-	return s.grantRepo.ListAccessByUser(ctx, userID)
+func (s *PoolDashboardService) ListAccess(ctx context.Context, userID int64, isAdmin bool) ([]PoolDashboardAccess, error) {
+	if isAdmin {
+		groups, err := s.groupRepo.ListActive(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, group := range groups {
+			if group.Name == PoolDashboardGroupName {
+				return []PoolDashboardAccess{{GroupID: group.ID, GroupName: group.Name, AllowBody: true}}, nil
+			}
+		}
+		return []PoolDashboardAccess{}, nil
+	}
+
+	access, err := s.grantRepo.ListAccessByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]PoolDashboardAccess, 0, len(access))
+	for _, item := range access {
+		if item.GroupName == PoolDashboardGroupName {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered, nil
 }
 
 func (s *PoolDashboardService) ListGrantedUsers(ctx context.Context, groupID int64) ([]PoolDashboardGrantUser, error) {
@@ -132,12 +160,18 @@ func (s *PoolDashboardService) requireGroup(ctx context.Context, groupID int64) 
 	if groupID <= 0 {
 		return ErrGroupNotFound
 	}
-	_, err := s.groupRepo.GetByID(ctx, groupID)
-	return err
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	if group == nil || group.Name != PoolDashboardGroupName {
+		return ErrGroupNotFound
+	}
+	return nil
 }
 
-func (s *PoolDashboardService) Usage(ctx context.Context, userID, groupID int64, fresh bool) (json.RawMessage, error) {
-	if _, _, err := s.authorize(ctx, userID, groupID, false); err != nil {
+func (s *PoolDashboardService) Usage(ctx context.Context, userID, groupID int64, fresh, isAdmin bool) (json.RawMessage, error) {
+	if _, _, err := s.authorize(ctx, userID, groupID, false, isAdmin); err != nil {
 		return nil, err
 	}
 	account, err := s.singleAccount(ctx, groupID)
@@ -151,8 +185,8 @@ func (s *PoolDashboardService) Usage(ctx context.Context, userID, groupID int64,
 	return s.getUpstreamJSON(ctx, account, "/api/accounts/usage", query)
 }
 
-func (s *PoolDashboardService) Trace(ctx context.Context, userID, groupID int64, requestID string, includeBody bool) (json.RawMessage, error) {
-	_, allowBody, err := s.authorize(ctx, userID, groupID, includeBody)
+func (s *PoolDashboardService) Trace(ctx context.Context, userID, groupID int64, requestID string, includeBody, isAdmin bool) (json.RawMessage, error) {
+	_, allowBody, err := s.authorize(ctx, userID, groupID, includeBody, isAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +199,18 @@ func (s *PoolDashboardService) Trace(ctx context.Context, userID, groupID int64,
 	}
 	lookupID := requestID
 	if lookup, ok := s.usageRepo.(PoolDashboardRequestLookup); ok {
-		mapped, found, lookupErr := lookup.FindUpstreamRequestID(ctx, requestID, userID, groupID)
+		var mapped string
+		var found bool
+		var lookupErr error
+		if isAdmin {
+			if groupLookup, ok := s.usageRepo.(PoolDashboardGroupRequestLookup); ok {
+				mapped, found, lookupErr = groupLookup.FindUpstreamRequestIDInGroup(ctx, requestID, groupID)
+			} else {
+				mapped, found, lookupErr = lookup.FindUpstreamRequestID(ctx, requestID, userID, groupID)
+			}
+		} else {
+			mapped, found, lookupErr = lookup.FindUpstreamRequestID(ctx, requestID, userID, groupID)
+		}
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
@@ -206,9 +251,15 @@ func (s *PoolDashboardService) Trace(ctx context.Context, userID, groupID int64,
 	return s.getUpstreamJSON(ctx, account, "/api/requests/"+lookupID, query)
 }
 
-func (s *PoolDashboardService) authorize(ctx context.Context, userID, groupID int64, requireBody bool) (bool, bool, error) {
+func (s *PoolDashboardService) authorize(ctx context.Context, userID, groupID int64, requireBody, isAdmin bool) (bool, bool, error) {
 	if userID <= 0 {
 		return false, false, ErrPoolDashboardDenied
+	}
+	if err := s.requireGroup(ctx, groupID); err != nil {
+		return false, false, err
+	}
+	if isAdmin {
+		return true, true, nil
 	}
 	allowed, allowBody, err := s.grantRepo.HasAccess(ctx, groupID, userID)
 	if err != nil {
