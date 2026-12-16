@@ -83,7 +83,7 @@ func TestUsageLogRepositoryGetProfitAnalysisCountsUngroupedImagesAsUnpriced(t *t
 	end := start.AddDate(0, 0, 1)
 	imageCost := 0.06
 
-	mock.ExpectQuery("(?s)WITH scoped AS \\(.*TO_CHAR\\(ul\\.created_at AT TIME ZONE \\$3, 'YYYY-MM-DD'\\).*WHERE ul\\.actual_cost > 0 AND ul\\.created_at >= \\$1.*AND NOT \\(COALESCE\\(ul.group_id, 0\\) = \\$4 AND \\$5 > 0\\)").
+	mock.ExpectQuery("(?s)WITH scoped AS \\(.*TO_CHAR\\(ul\\.created_at AT TIME ZONE \\$3, 'YYYY-MM-DD'\\).*AND NOT \\(COALESCE\\(ul.group_id, 0\\) = \\$4 AND \\$5 > 0\\).*WHERE ul\\.actual_cost > 0 AND ul\\.created_at >= \\$1").
 		WithArgs(start, end, "Asia/Shanghai", int64(7), imageCost).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"dimension", "dimension_key", "dimension_label", "requests", "revenue", "estimated_cost", "profit", "margin",
