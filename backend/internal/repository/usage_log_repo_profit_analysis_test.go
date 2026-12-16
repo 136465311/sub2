@@ -22,7 +22,7 @@ func TestUsageLogRepositoryGetProfitAnalysisManualImageCostOverridesStoredCost(t
 	}
 
 	// The query evaluates the manual image rule before the stored account cost expression.
-	mock.ExpectQuery("(?s)WITH scoped AS \\(.*TO_CHAR\\(ul\\.created_at AT TIME ZONE \\$3, 'YYYY-MM-DD'\\).*WHEN COALESCE\\(ul\\.billing_mode, ''\\) = 'image'\\s+AND COALESCE\\(ul\\.group_id, 0\\) = \\$6 AND \\$7 > 0 THEN GREATEST.*ELSE COALESCE\\(ul\\.account_stats_cost, ul\\.total_cost\\).*WHERE ul\\.actual_cost > 0 AND ul\\.created_at >= \\$1.*GROUPING SETS").
+	mock.ExpectQuery("(?s)WITH scoped AS \\(.*TO_CHAR\\(ul\\.created_at AT TIME ZONE \\$3, 'YYYY-MM-DD'\\).*WHEN COALESCE\\(NULLIF\\(ul\\.billing_mode, ''\\), CASE WHEN ul\\.image_count > 0 THEN 'image' ELSE 'token' END\\) = 'image'\\s+AND COALESCE\\(ul\\.group_id, 0\\) = \\$6 AND \\$7::numeric > 0 THEN GREATEST.*ELSE COALESCE\\(ul\\.account_stats_cost, ul\\.total_cost\\).*WHERE ul\\.actual_cost > 0 AND ul\\.created_at >= \\$1.*GROUPING SETS").
 		WithArgs(start, end, "Asia/Shanghai", int64(7), "banana-image", int64(7), imageCost).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"dimension", "dimension_key", "dimension_label", "requests", "revenue", "estimated_cost", "profit", "margin",
@@ -83,7 +83,7 @@ func TestUsageLogRepositoryGetProfitAnalysisCountsUngroupedImagesAsUnpriced(t *t
 	end := start.AddDate(0, 0, 1)
 	imageCost := 0.06
 
-	mock.ExpectQuery("(?s)WITH scoped AS \\(.*TO_CHAR\\(ul\\.created_at AT TIME ZONE \\$3, 'YYYY-MM-DD'\\).*AND NOT \\(COALESCE\\(ul.group_id, 0\\) = \\$4 AND \\$5 > 0\\).*WHERE ul\\.actual_cost > 0 AND ul\\.created_at >= \\$1").
+	mock.ExpectQuery("(?s)WITH scoped AS \\(.*TO_CHAR\\(ul\\.created_at AT TIME ZONE \\$3, 'YYYY-MM-DD'\\).*AND NOT \\(COALESCE\\(ul.group_id, 0\\) = \\$4 AND \\$5::numeric > 0\\).*WHERE ul\\.actual_cost > 0 AND ul\\.created_at >= \\$1").
 		WithArgs(start, end, "Asia/Shanghai", int64(7), imageCost).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"dimension", "dimension_key", "dimension_label", "requests", "revenue", "estimated_cost", "profit", "margin",

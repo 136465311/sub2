@@ -214,7 +214,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onMounted, reactive, ref } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { Line } from 'vue-chartjs'
 import {
   Chart as ChartJS,
@@ -286,6 +286,7 @@ const showUserResults = ref(false)
 let userSearchTimer: ReturnType<typeof setTimeout> | null = null
 let requestSequence = 0
 let activeController: AbortController | null = null
+let disposed = false
 
 const groupOptions = computed(() => [
   { value: null, label: t('admin.profitAnalysis.allGroups') },
@@ -406,8 +407,7 @@ function formatMoney(value: number): string {
 }
 
 function formatPercent(value: number): string {
-  const percent = value <= 1 && value >= -1 ? value * 100 : value
-  return `${percent.toFixed(2)}%`
+  return `${(value * 100).toFixed(2)}%`
 }
 
 function buildFilters() {
@@ -427,6 +427,7 @@ function buildFilters() {
 }
 
 async function loadReport() {
+  if (disposed) return
   activeController?.abort()
   const controller = new AbortController()
   activeController = controller
@@ -437,6 +438,7 @@ async function loadReport() {
     if (sequence === requestSequence) report.value = response
   } catch (error: unknown) {
     if (controller.signal.aborted) return
+    if (sequence === requestSequence) report.value = null
     appStore.showError(extractI18nErrorMessage(error, t, 'admin.profitAnalysis', t('admin.profitAnalysis.failedToLoad')))
   } finally {
     if (sequence === requestSequence) loading.value = false
@@ -541,10 +543,12 @@ function rowKey(row: RankingRow): number | string {
 }
 
 function isDrilldownRow(row: RankingRow): boolean {
-  return 'account_id' in row || 'user_id' in row || 'group_id' in row || 'model' in row
+  if ('group_id' in row) return row.group_id > 0
+  return 'account_id' in row || 'user_id' in row || 'model' in row
 }
 
 function drillDown(row: RankingRow) {
+  if (!isDrilldownRow(row)) return
   if ('account_id' in row) {
     filters.account_id = row.account_id
     accountSearch.value = row.account_name
@@ -561,7 +565,16 @@ function drillDown(row: RankingRow) {
 
 onMounted(async () => {
   await loadGroups()
+  if (disposed) return
   await loadReport()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  requestSequence += 1
+  activeController?.abort()
+  if (accountSearchTimer) clearTimeout(accountSearchTimer)
+  if (userSearchTimer) clearTimeout(userSearchTimer)
 })
 </script>
 

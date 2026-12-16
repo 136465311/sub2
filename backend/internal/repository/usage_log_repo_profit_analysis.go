@@ -67,6 +67,8 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 	}
 	args = append(args, imageCost)
 
+	// Match usage-list image detection for historical rows without a billing mode.
+	// Explicit token/video modes must retain their original cost handling.
 	query := fmt.Sprintf(`
 		WITH scoped AS (
 			SELECT
@@ -80,24 +82,24 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 				%s AS model,
 				COALESCE(ul.actual_cost, 0) AS revenue,
 				CASE
-					WHEN COALESCE(ul.billing_mode, '') = 'image'
-						AND COALESCE(ul.group_id, 0) = $%d AND $%d > 0 THEN
-						GREATEST(COALESCE(ul.image_count, 0), 0) * $%d * COALESCE(ul.account_rate_multiplier, 1)
-					WHEN COALESCE(ul.billing_mode, '') = 'image' AND ul.account_stats_cost IS NULL THEN 0
+					WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
+						AND COALESCE(ul.group_id, 0) = $%d AND $%d::numeric > 0 THEN
+						GREATEST(COALESCE(ul.image_count, 0), 0) * $%d::numeric * COALESCE(ul.account_rate_multiplier, 1)
+					WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image' AND ul.account_stats_cost IS NULL THEN 0
 					ELSE COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)
 				END AS estimated_cost,
 				CASE
-					WHEN COALESCE(ul.billing_mode, '') = 'image'
+					WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
 						AND ul.account_stats_cost IS NULL
-						AND NOT (COALESCE(ul.group_id, 0) = $%d AND $%d > 0)
+						AND NOT (COALESCE(ul.group_id, 0) = $%d AND $%d::numeric > 0)
 					THEN 1 ELSE 0
 				END AS unpriced_image,
 				CASE
-					WHEN COALESCE(ul.billing_mode, '') = 'image'
-						AND COALESCE(ul.group_id, 0) = $%d AND $%d > 0
+					WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
+						AND COALESCE(ul.group_id, 0) = $%d AND $%d::numeric > 0
 					THEN 1 ELSE 0
 				END AS image_cost_override_applied,
-				CASE WHEN COALESCE(ul.billing_mode, '') = 'image'
+				CASE WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
 					THEN GREATEST(COALESCE(ul.image_count, 0), 0) ELSE 0 END AS image_count
 			FROM usage_logs ul
 			LEFT JOIN accounts a ON a.id = ul.account_id
@@ -201,14 +203,14 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 		switch row.dimension {
 		case "summary":
 			response.Summary = usagestats.ProfitAnalysisSummary{
-				Requests:                row.requests,
-				Revenue:                 row.revenue,
-				EstimatedCost:           row.estimatedCost,
-				Profit:                  row.profit,
-				Margin:                  row.margin,
-				CostCoverage:            row.costCoverage,
-				UnpricedImageRequests:   row.unpricedImageRequests,
-				UnpricedImageRevenue:    row.unpricedImageRevenue,
+				Requests:                 row.requests,
+				Revenue:                  row.revenue,
+				EstimatedCost:            row.estimatedCost,
+				Profit:                   row.profit,
+				Margin:                   row.margin,
+				CostCoverage:             row.costCoverage,
+				UnpricedImageRequests:    row.unpricedImageRequests,
+				UnpricedImageRevenue:     row.unpricedImageRevenue,
 				ImageCostOverrideApplied: row.imageCostOverrideRequests > 0,
 			}
 			overrideApplied = row.imageCostOverrideRequests > 0
@@ -236,7 +238,7 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 			})
 		case "models":
 			response.Models = append(response.Models, usagestats.ProfitAnalysisModel{
-				Model: row.key,
+				Model:                 row.key,
 				ProfitAnalysisMetrics: profitAnalysisMetrics(row),
 			})
 		}
@@ -263,4 +265,3 @@ func profitAnalysisMetrics(row profitAnalysisRow) usagestats.ProfitAnalysisMetri
 var _ interface {
 	GetProfitAnalysis(context.Context, usagestats.ProfitAnalysisFilters) (*usagestats.ProfitAnalysisResponse, error)
 } = (*usageLogRepository)(nil)
-
