@@ -165,7 +165,7 @@ func TestPoolDashboardTraceMapsLocalRequestAndRestrictsBody(t *testing.T) {
 
 func TestPoolDashboardTraceDeniesBodyWithoutGrantAndRejectsMultipleAccounts(t *testing.T) {
 	called := false
-	account := Account{Credentials: map[string]any{"base_url": "https://vm.token5.vip", "api_key": "pool-secret"}}
+	account := Account{Credentials: map[string]any{"base_url": "https://vm.token5.vip", "api_key": "sk-vm-pool-secret"}}
 	withoutBody := newPoolDashboardTestService(poolDashboardGrantStub{allow: true}, []Account{account}, nil, func(*http.Request) (*http.Response, error) {
 		called = true
 		return poolDashboardResponse(http.StatusOK, `{"ok":true,"data":{}}`), nil
@@ -188,7 +188,7 @@ func TestPoolDashboardTraceDeniesBodyWithoutGrantAndRejectsMultipleAccounts(t *t
 func TestPoolDashboardGrantSaveRequiresSingleConfiguredToken5Account(t *testing.T) {
 	calls := 0
 	grants := poolDashboardGrantStub{replaces: &calls}
-	account := Account{Credentials: map[string]any{"base_url": "https://example.com", "api_key": "pool-secret"}}
+	account := Account{Credentials: map[string]any{"base_url": "https://example.com", "api_key": "sk-vm-pool-secret"}}
 	svc := NewPoolDashboardService(grants, poolDashboardAccountStub{accounts: []Account{account}}, poolDashboardGroupStub{}, nil)
 	if err := svc.ReplaceGrants(context.Background(), 3, []int64{8}, nil); err != ErrPoolDashboardAccountConfig || calls != 0 {
 		t.Fatalf("expected unsafe account config to block grants, err=%v calls=%d", err, calls)

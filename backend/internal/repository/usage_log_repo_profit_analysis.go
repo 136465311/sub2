@@ -166,8 +166,8 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 			CASE WHEN dimension = 'daily' THEN dimension_key END ASC,
 			CASE WHEN dimension <> 'daily' AND dimension <> 'summary' THEN row_rank END ASC
 	`,
-		resolveModelDimensionExpressionWithAlias(usagestats.ModelSourceRequested, "ul"),
 		timezoneParam,
+		resolveModelDimensionExpressionWithAlias(usagestats.ModelSourceRequested, "ul"),
 		imageGroupParam, imageCostParam, imageCostParam,
 		imageGroupParam, imageCostParam,
 		imageGroupParam, imageCostParam,
