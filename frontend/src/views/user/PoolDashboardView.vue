@@ -40,21 +40,6 @@
             <p class="mt-2 text-3xl font-semibold text-amber-600">{{ nearLimitCount }}</p>
             <p class="mt-1 text-xs text-gray-400">{{ t('poolDashboard.nearLimit') }}</p>
           </div>
-          <div class="card p-5">
-            <p class="text-sm text-gray-500">{{ t('poolDashboard.todayCost') }}</p>
-            <p class="mt-2 text-3xl font-semibold text-gray-900 dark:text-white">{{ formatMoney(todayCost) }}</p>
-            <p class="mt-1 text-xs text-gray-400">{{ t('poolDashboard.today') }}</p>
-          </div>
-          <div class="card p-5">
-            <p class="text-sm text-gray-500">{{ t('poolDashboard.todayRequests') }}</p>
-            <p class="mt-2 text-3xl font-semibold text-gray-900 dark:text-white">{{ todayRequests.toLocaleString() }}</p>
-            <p class="mt-1 text-xs text-gray-400">{{ t('poolDashboard.today') }}</p>
-          </div>
-          <div class="card p-5">
-            <p class="text-sm text-gray-500">{{ t('poolDashboard.todayTokens') }}</p>
-            <p class="mt-2 text-3xl font-semibold text-gray-900 dark:text-white">{{ todayTokens.toLocaleString() }}</p>
-            <p class="mt-1 text-xs text-gray-400">{{ t('poolDashboard.today') }}</p>
-          </div>
         </div>
 
         <section class="card overflow-hidden">
@@ -166,17 +151,7 @@ const agentInfo = computed<Record<string, any>>(() => data.value.agent ?? {})
 const accountCount = computed(() => Number(data.value.count ?? accounts.value.length))
 const schedulableCount = computed(() => accounts.value.filter(isSchedulable).length)
 const nearLimitCount = computed(() => accounts.value.filter(account => account.nearLimit === true).length)
-function sumAccountMetric(key: string): number {
-  return accounts.value.reduce((total, account) => {
-    const value = Number(account[key])
-    return Number.isFinite(value) ? total + value : total
-  }, 0)
-}
-const todayCost = computed(() => sumAccountMetric('todayCost'))
-const todayRequests = computed(() => sumAccountMetric('todayRequests'))
-const todayTokens = computed(() => sumAccountMetric('todayTokens'))
 const updatedAt = computed(() => data.value.generatedAt ? new Date(data.value.generatedAt).toLocaleString() : '')
-function formatMoney(value: number) { return `$${value.toFixed(2)}` }
 function isSchedulable(account: Account): boolean {
   return account.schedulable === true || account.schedulable === 1 || account.schedulable === 'true'
 }
