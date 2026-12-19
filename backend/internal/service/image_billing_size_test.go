@@ -21,6 +21,15 @@ func TestClassifyImageBillingTier(t *testing.T) {
 		{name: "long edge 2k", size: "1280x768", wantTier: "2K", wantOK: true},
 		{name: "long edge 4k", size: "2560x1600", wantTier: "4K", wantOK: true},
 		{name: "tier string 1k", size: "1k", wantTier: "1K", wantOK: true},
+		{name: "tier string 8k", size: " 8k ", wantTier: "8K", wantOK: true},
+		{name: "8k square", size: "8192x8192", wantTier: "8K", wantOK: true},
+		{name: "8k landscape", size: "10880x6120", wantTier: "8K", wantOK: true},
+		{name: "8k portrait", size: "6120x10880", wantTier: "8K", wantOK: true},
+		{name: "4k landscape long edge above 4096", size: "5440x3060", wantTier: "4K", wantOK: true},
+		{name: "4k 1 to 8 ratio", size: "1408x11264", wantTier: "4K", wantOK: true},
+		{name: "4k 4 to 1 ratio", size: "8192x2048", wantTier: "4K", wantOK: true},
+		{name: "8k 8 to 1 ratio", size: "22528x2816", wantTier: "8K", wantOK: true},
+		{name: "overflow safe area", size: "9223372036854775807x9223372036854775807", wantTier: "8K", wantOK: true},
 		{name: "empty", size: "", wantOK: false},
 		{name: "auto", size: "auto", wantOK: false},
 		{name: "invalid", size: "not-a-size", wantOK: false},
@@ -53,6 +62,21 @@ func TestResolveImageBillingSize(t *testing.T) {
 			wantOutput:    "3840x2160",
 			wantSource:    ImageSizeSourceOutput,
 			wantBreakdown: map[string]int{"4K": 1},
+		},
+		{
+			name:          "8k output wins and preserves breakdown",
+			inputSize:     "2K",
+			outputSizes:   []string{"8192x8192", "1408x11264"},
+			wantBilling:   "8K",
+			wantOutput:    "8192x8192",
+			wantSource:    ImageSizeSourceOutput,
+			wantBreakdown: map[string]int{"4K": 1, "8K": 1},
+		},
+		{
+			name:        "8k input fallback",
+			inputSize:   "8K",
+			wantBilling: "8K",
+			wantSource:  ImageSizeSourceInput,
 		},
 		{
 			name:        "input fallback",
@@ -107,4 +131,8 @@ func TestResolveImageBillingSize(t *testing.T) {
 			require.Equal(t, tt.wantBreakdown, got.Breakdown)
 		})
 	}
+}
+
+func TestSortedImageBillingBreakdownIncludes8K(t *testing.T) {
+	require.Equal(t, []string{"1K", "4K", "8K"}, SortedImageBillingBreakdownKeys(map[string]int{"8K": 1, "1K": 1, "4K": 1}))
 }

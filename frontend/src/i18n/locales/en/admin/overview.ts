@@ -1087,7 +1087,7 @@ export default {
         batchSectionHint: 'Batch image settings only apply to batch jobs: settlement applies the batch discount, and the upfront hold is normal image price × batch hold price ratio. Reference images also create upstream input-token usage, so a batch image discount above 0.5 is recommended.',
         batchDisabledHint: 'Enable image generation for this group before enabling batch image generation.',
         batchGeminiOnlyHint: 'Batch image generation is currently available only for Gemini groups.',
-        modeHint: 'By default, image billing uses image price × current effective group multiplier. Independent mode uses image price × image multiplier.',
+        modeHint: 'By default, image billing uses image price × current effective group multiplier. Independent mode uses image price × image multiplier. 8K uses its own price; leave it blank for the dedicated server 8K default (not a full upstream request cost). Configuring a price does not enable upstream 8K support. Verify the model and API capabilities first.',
         finalPricePreview: 'Final per-image price preview',
         notConfigured: 'Not configured'
       },

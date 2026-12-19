@@ -59,3 +59,11 @@ func TestAPIKeyService_RejectsV15AuthSnapshotWithoutReasoningEffortPolicy(t *tes
 		t.Fatalf("expected no API key from stale snapshot, got %#v", apiKey)
 	}
 }
+
+func TestAPIKeyServiceRejectsV28SnapshotWithoutImage8KPrice(t *testing.T) {
+	svc := &APIKeyService{}
+	got, ok, err := svc.applyAuthCacheEntry("fixture", &APIKeyAuthCacheEntry{Snapshot: &APIKeyAuthSnapshot{Version: 28}})
+	if err != nil || ok || got != nil {
+		t.Fatalf("pre-8K snapshot must reload: got=%v ok=%v err=%v", got, ok, err)
+	}
+}

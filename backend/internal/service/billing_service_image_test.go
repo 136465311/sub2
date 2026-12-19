@@ -163,3 +163,32 @@ func TestGetDefaultImagePrice_FallbackHardcoded(t *testing.T) {
 	cost = svc.CalculateImageCost("gemini-3-pro-image", "2K", 1, nil, 1.0)
 	require.InDelta(t, 0.201, cost.TotalCost, 0.0001)
 }
+
+func TestCalculateImageCost8KIndependentPrice(t *testing.T) {
+	svc := &BillingService{}
+	old := 0.01
+	custom := 0.75
+	config := &ImagePriceConfig{Price1K: &old, Price2K: &old, Price4K: &old, Price8K: &custom}
+	for _, size := range []string{"8K", "8192x8192", "10880x6120"} {
+		cost := svc.CalculateImageCost("gemini-nano-banana-3", size, 2, config, 1.5)
+		require.InDelta(t, 1.5, cost.TotalCost, 1e-10)
+		require.InDelta(t, 2.25, cost.ActualCost, 1e-10)
+	}
+	config.Price8K = nil
+	require.InDelta(t, 0.3402, svc.CalculateImageCost("gemini-nano-banana-3", "8K", 1, config, 1).TotalCost, 1e-10, "8K never falls back to lower group prices")
+	require.InDelta(t, 0.3402, svc.CalculateImageCost("custom-image-model", "8K", 1, nil, 1).TotalCost, 1e-10, "8K has its own fallback, not legacy base")
+	free := 0.0
+	config.Price8K = &free
+	require.Zero(t, svc.CalculateImageCost("gemini-nano-banana-3", "8K", 1, config, 1).TotalCost, "explicit zero is preserved")
+}
+func TestNanoBanana3StandardImageOutputPrices(t *testing.T) {
+	svc := &BillingService{}
+	for size, want := range map[string]float64{"1K": 0.0336, "2K": 0.0504, "4K": 0.1134, "8K": 0.3402} {
+		require.InDelta(t, want, svc.CalculateImageCost("gemini-nano-banana-3", size, 1, nil, 1).TotalCost, 1e-10)
+	}
+}
+
+func TestNanoBanana3ImageOutputRateOverride(t *testing.T) {
+	svc := &BillingService{pricingService: &PricingService{pricingData: map[string]*LiteLLMModelPricing{"gemini-nano-banana-3": {OutputCostPerImageToken: 40e-6}}}}
+	require.InDelta(t, 11340*40e-6, svc.CalculateImageCost("gemini-nano-banana-3", "8K", 1, nil, 1).TotalCost, 1e-10)
+}

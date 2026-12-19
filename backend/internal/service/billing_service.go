@@ -2471,6 +2471,7 @@ type ImagePriceConfig struct {
 	Price1K *float64 // 1K 尺寸价格（nil 表示使用默认值）
 	Price2K *float64 // 2K 尺寸价格（nil 表示使用默认值）
 	Price4K *float64 // 4K 尺寸价格（nil 表示使用默认值）
+	Price8K *float64 // 8K 独立价格（nil 使用独立 8K 默认价，不复用旧档位）
 }
 
 // VideoPriceConfig 视频生成计费配置。所有价格均为**每秒**单价（USD/s），与 xAI 官方计费口径一致。
@@ -2485,6 +2486,11 @@ type VideoPriceConfig struct {
 
 const (
 	defaultImageGenerationPrice = 0.134
+
+	// Google standard Nano Banana 3 image-output pricing, checked 2026-12-19:
+	// https://cloud.google.com/model-garden/pricing ($30 / 1M image tokens).
+	defaultNanoBanana3ImageOutputTokenPrice = 30.0 / 1_000_000
+	defaultImageGenerationPrice8K           = 11340 * defaultNanoBanana3ImageOutputTokenPrice
 
 	defaultGrokImagineImagePrice1K        = 0.02
 	defaultGrokImagineImagePrice2K        = 0.02
@@ -2614,7 +2620,7 @@ func (s *BillingService) CalculateAudioCost(mode string, durationOrUnits float64
 
 // CalculateImageCost 计算图片生成费用
 // model: 请求的模型名称（用于获取 LiteLLM 默认价格）
-// imageSize: 图片尺寸 "1K", "2K", "4K"
+// imageSize: 图片尺寸 "1K", "2K", "4K", "8K"
 // imageCount: 生成的图片数量
 // groupConfig: 分组配置的价格（可能为 nil，表示使用默认值）
 // rateMultiplier: 费率倍数
@@ -2689,6 +2695,10 @@ func (s *BillingService) getImageUnitPrice(model string, imageSize string, group
 			if groupConfig.Price4K != nil {
 				return *groupConfig.Price4K
 			}
+		case "8K":
+			if groupConfig.Price8K != nil {
+				return *groupConfig.Price8K
+			}
 		}
 	}
 
@@ -2723,6 +2733,29 @@ func (s *BillingService) getVideoUnitPrice(model string, resolution string, grou
 
 // getDefaultImagePrice 获取 LiteLLM 默认图片价格
 func (s *BillingService) getDefaultImagePrice(model string, imageSize string) float64 {
+	// 8K has its own known standard fallback. Never reuse the legacy
+	// $0.134 base price or a configured lower-resolution group price.
+	if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(model), "models/"), "gemini-nano-banana-3") {
+		rate := defaultNanoBanana3ImageOutputTokenPrice
+		if s.pricingService != nil {
+			if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil && pricing.OutputCostPerImageToken > 0 {
+				rate = pricing.OutputCostPerImageToken
+			}
+		}
+		switch imageSize {
+		case ImageBillingSize1K:
+			return 1120 * rate
+		case ImageBillingSize2K:
+			return 1680 * rate
+		case ImageBillingSize4K:
+			return 3780 * rate
+		case ImageBillingSize8K:
+			return 11340 * rate
+		}
+	}
+	if imageSize == ImageBillingSize8K {
+		return defaultImageGenerationPrice8K
+	}
 	if price, ok := getDefaultGrokImagineImagePrice(model, imageSize); ok {
 		return price
 	}

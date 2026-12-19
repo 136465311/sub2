@@ -52,6 +52,8 @@ export const claudeModels = [
 
 // Google Gemini
 const geminiModels = [
+  // Availability depends on the selected upstream API; never remap older image models.
+  'gemini-nano-banana-3',
   // Keep in sync with backend curated Gemini lists.
   // This list is intentionally conservative (models commonly available across OAuth/API key).
   'gemini-3.1-flash-image',
@@ -379,6 +381,7 @@ const openaiPresetMappings = [
 ]
 
 const geminiPresetMappings = [
+  { label: 'Nano Banana 3', from: 'gemini-nano-banana-3', to: 'gemini-nano-banana-3', color: 'bg-sky-100 text-sky-700 hover:bg-sky-200 dark:bg-sky-900/30 dark:text-sky-400' },
   { label: 'Flash 2.0', from: 'gemini-2.0-flash', to: 'gemini-2.0-flash', color: 'bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/30 dark:text-blue-400' },
   { label: '2.5 Flash', from: 'gemini-2.5-flash', to: 'gemini-2.5-flash', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200 dark:bg-indigo-900/30 dark:text-indigo-400' },
   { label: '2.5 Image', from: 'gemini-2.5-flash-image', to: 'gemini-2.5-flash-image', color: 'bg-sky-100 text-sky-700 hover:bg-sky-200 dark:bg-sky-900/30 dark:text-sky-400' },

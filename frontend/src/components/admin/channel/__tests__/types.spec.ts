@@ -158,6 +158,7 @@ describe('validateIntervals', () => {
         makeInterval({ tier_label: '1K', per_request_price: 0.04 }),
         makeInterval({ tier_label: '2K', per_request_price: 0.06 }),
         makeInterval({ tier_label: '4K', per_request_price: 0.08 }),
+        makeInterval({ tier_label: '8K', per_request_price: 0.24 }),
       ]
       expect(validateIntervals(intervals, 'image', t)).toBeNull()
       expect(validateIntervals(intervals, 'per_request', t)).toBeNull()

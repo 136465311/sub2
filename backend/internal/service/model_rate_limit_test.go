@@ -568,3 +568,9 @@ func TestIsAnthropicFableModel(t *testing.T) {
 	require.False(t, isAnthropicFableModel("claude-sonnet-4-6"))
 	require.False(t, isAnthropicFableModel(""))
 }
+
+func TestNanoBanana3RateLimitStaysImageScoped(t *testing.T) {
+	require.True(t, isAntigravityGeminiImageModel("gemini-nano-banana-3"))
+	require.Equal(t, []string{"gemini-nano-banana-3"}, antigravityModelRateLimitKeys(nil, "gemini-nano-banana-3"))
+	require.False(t, isAntigravityGeminiImageModel("gemini-nano-banana-3-fake"))
+}

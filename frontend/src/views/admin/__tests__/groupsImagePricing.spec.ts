@@ -14,6 +14,13 @@ import {
 } from "../groupsImagePricing";
 
 describe("groups image pricing platform support", () => {
+  it("uses the dedicated server 8K default instead of a legacy 4K fallback", () => {
+    for (const platform of ["gemini", "antigravity", "openai", "grok", "composite"]) {
+      expect(getImagePricePlaceholder(platform, "image_price_8k")).toBe("0.3402");
+      expect(getDefaultImagePreviewPrice(platform, "image_price_8k")).toBe(0.3402);
+    }
+  });
+
   it("includes Grok image groups", () => {
     expect(supportsImagePricingPlatform("grok")).toBe(true);
     expect(imagePricingPlatforms.has("grok")).toBe(true);

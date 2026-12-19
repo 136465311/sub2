@@ -384,6 +384,8 @@ type InflightEstimateRequest struct {
 	ReasoningEffort string
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
+	// ImageSize preserves explicit 8K requests without raising legacy reservations.
+	ImageSize string
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
 	SearchCalls int
 	// 视频：分辨率与时长（秒）。
@@ -691,7 +693,12 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		}
 		if d.billing != nil {
 			cfgImg := imagePriceConfigFromAPIKey(apiKey)
-			for _, tier := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
+			tiers := []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K}
+			requestedTier, _ := ClassifyImageBillingTier(req.ImageSize)
+			if requestedTier == ImageBillingSize8K || isVertexGlobalOnlyImageModel(model) || (cfgImg != nil && cfgImg.Price8K != nil) {
+				tiers = append(tiers, ImageBillingSize8K)
+			}
+			for _, tier := range tiers {
 				if b := d.billing.CalculateImageCost(model, tier, units, cfgImg, imageRate); b != nil && b.ActualCost > cost {
 					cost = b.ActualCost
 				}

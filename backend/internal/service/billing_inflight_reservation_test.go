@@ -530,3 +530,17 @@ func TestInflightEstimate_AccountMappingNoNegativeCaching(t *testing.T) {
 	require.True(t, priced, "new mapping (incl. wildcard) visible on next request")
 	require.Greater(t, est, 0.0)
 }
+
+func TestInflight8KDoesNotIncreaseLegacyReservation(t *testing.T) {
+	svc := newInflightEstimateGateway(t, nil)
+	id := int64(801)
+	key := &APIKey{User: &User{ID: 1}, GroupID: &id, Group: &Group{ID: id, Platform: PlatformOpenAI, RateMultiplier: 1}}
+	req := InflightEstimateRequest{Model: "gpt-image-1", Kind: InflightEstimateImage, Units: 1}
+	legacy, ok := svc.EstimateInflightReservation(context.Background(), key, req)
+	require.True(t, ok)
+	require.InDelta(t, 0.268, legacy, 1e-12)
+	req.ImageSize = "8K"
+	high, ok := svc.EstimateInflightReservation(context.Background(), key, req)
+	require.True(t, ok)
+	require.GreaterOrEqual(t, high, 0.3402)
+}

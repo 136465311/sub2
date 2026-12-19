@@ -137,3 +137,11 @@ func TestGPTImage25UsagePreservesImageInputTokens(t *testing.T) {
 	require.Equal(t, 1521, usage.ImageInputTokens)
 	require.Equal(t, 515, usage.ImageOutputTokens)
 }
+
+func TestNanoBanana3CompatibleImagesModel(t *testing.T) {
+	require.True(t, isGeminiCompatibleImageModel("gemini-nano-banana-3"))
+	require.NoError(t, validateCompatibleImagesModel("gemini-nano-banana-3"))
+	require.False(t, isGeminiCompatibleImageModel("gemini-nano-banana-3-fake"))
+	req := &OpenAIImagesRequest{RequiredCapability: OpenAIImagesCapabilityNative}
+	require.Equal(t, OpenAIImagesCapabilityAPIKey, req.RequiredCapabilityForModel("gemini-nano-banana-3"))
+}

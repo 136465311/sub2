@@ -308,7 +308,7 @@ func plazaImageDisplayPricing(p *ChannelModelPricing, g *Group) *ChannelModelPri
 	if p == nil || g == nil || p.BillingMode != BillingModeImage {
 		return p
 	}
-	if g.ImagePrice1K == nil && g.ImagePrice2K == nil && g.ImagePrice4K == nil {
+	if g.ImagePrice1K == nil && g.ImagePrice2K == nil && g.ImagePrice4K == nil && g.ImagePrice8K == nil {
 		return p
 	}
 	channelTierPrice := func(label string) *float64 {
@@ -326,6 +326,19 @@ func plazaImageDisplayPricing(p *ChannelModelPricing, g *Group) *ChannelModelPri
 		{"1K", g.ImagePrice1K},
 		{"2K", g.ImagePrice2K},
 		{"4K", g.ImagePrice4K},
+	}
+	// Do not advertise 8K merely because a legacy flat image price exists.
+	has8K := g.ImagePrice8K != nil
+	for _, interval := range p.Intervals {
+		if interval.TierLabel == "8K" && interval.PerRequestPrice != nil {
+			has8K = true
+		}
+	}
+	if has8K {
+		tiers = append(tiers, struct {
+			label      string
+			groupPrice *float64
+		}{"8K", g.ImagePrice8K})
 	}
 	clone := *p
 	clone.Intervals = make([]PricingInterval, 0, len(tiers))

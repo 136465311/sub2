@@ -90,6 +90,9 @@ func (a *Account) VertexLocation(model string) string {
 	if a == nil {
 		return vertexDefaultLocation
 	}
+	if a.Platform == PlatformGemini && isVertexGlobalOnlyImageModel(model) {
+		return vertexGlobalLocation
+	}
 	if model != "" && a.Credentials != nil {
 		if raw, ok := a.Credentials["vertex_model_locations"].(map[string]any); ok {
 			if loc, ok := raw[model].(string); ok && strings.TrimSpace(loc) != "" {
@@ -342,6 +345,9 @@ func vertexServiceAccountNotFoundError(err error) (*vertexTokenRequestError, boo
 // 走 Express mode 全局端点，其余账号走项目级端点。cachedContentLocation 是请求引用的显式缓存所在区域，
 // 非空时按该区域发送（缓存只能在其所在区域的端点上引用），为空时按 VertexLocation 选区域。
 func buildVertexGeminiAccountURL(account *Account, model, action string, stream bool, cachedContentLocation string) (string, error) {
+	if isVertexGlobalOnlyImageModel(model) && cachedContentLocation != "" && cachedContentLocation != vertexGlobalLocation {
+		return "", errors.New("Nano Banana 3 requires global cached content")
+	}
 	if account.IsVertexAPIKey() && account.VertexProjectID() == "" {
 		return buildVertexGeminiExpressURL(model, action, stream)
 	}

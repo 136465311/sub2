@@ -11,21 +11,22 @@ import (
 )
 
 // AccountExtraOpenAIImageSizeTiers 是账号允许承接的生图尺寸档位列表，档位口径与
-// ClassifyImageBillingTier 一致（1K/2K/4K）。缺省、空列表或三档齐全表示不限。
+// ClassifyImageBillingTier 一致（1K/2K/4K/8K）。缺省或空列表沿用旧三档，8K 必须显式启用。
 const AccountExtraOpenAIImageSizeTiers = "openai_image_size_tiers"
 
 const openAIImageSizeTierUnsupportedReason = "image_size_tier_unsupported"
 
-var openAIImageSizeTierOrder = []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K}
+var openAIImageSizeTierOrder = []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K, ImageBillingSize8K}
 
 // openAIImageSizeTestSizes 是测试连接按账号最低允许档位发送的尺寸，各档取该档内的常用尺寸。
 var openAIImageSizeTestSizes = map[string]string{
 	ImageBillingSize1K: "1024x1024",
 	ImageBillingSize2K: "1536x1024",
 	ImageBillingSize4K: "3840x2160",
+	ImageBillingSize8K: "8192x8192",
 }
 
-// OpenAIImageSizeTiers 按 1K、2K、4K 顺序返回账号限定的尺寸档位；不限时返回 nil。
+// OpenAIImageSizeTiers 按 1K、2K、4K、8K 返回账号限定档位；nil 仅代表旧三档全允许。
 func (a *Account) OpenAIImageSizeTiers() []string {
 	if a == nil || a.Extra == nil {
 		return nil
@@ -50,7 +51,7 @@ func (a *Account) OpenAIImageSizeTiers() []string {
 			}
 		}
 	}
-	if len(tiers) == 0 || len(tiers) == len(openAIImageSizeTierOrder) {
+	if len(tiers) == 0 || (len(tiers) == 3 && !slices.Contains(tiers, ImageBillingSize8K)) {
 		return nil
 	}
 	return tiers
@@ -59,7 +60,10 @@ func (a *Account) OpenAIImageSizeTiers() []string {
 // SupportsOpenAIImageSizeTier 报告账号是否允许承接该尺寸档位。
 func (a *Account) SupportsOpenAIImageSizeTier(tier string) bool {
 	tiers := a.OpenAIImageSizeTiers()
-	return tiers == nil || slices.Contains(tiers, tier)
+	if tiers == nil {
+		return slices.Contains(openAIImageSizeTierOrder[:3], tier)
+	}
+	return slices.Contains(tiers, tier)
 }
 
 // OpenAIImageTestSize 返回测试连接应发送的尺寸：不限档位时为空（沿用上游默认），
@@ -151,7 +155,7 @@ func openAIImageSizePreferenceRank(tiers []string) int {
 	switch {
 	case tiers == nil:
 		return 0
-	case slices.Contains(tiers, ImageBillingSize4K):
+	case slices.Contains(tiers, ImageBillingSize8K) || slices.Contains(tiers, ImageBillingSize4K):
 		return 1
 	case slices.Contains(tiers, ImageBillingSize2K):
 		return 2
@@ -171,7 +175,7 @@ func openAIImageSizeVetoReason(ctx context.Context, account *Account) (bool, str
 	}
 	tiers := account.OpenAIImageSizeTiers()
 	if pass.tier != "" {
-		if tiers == nil || slices.Contains(tiers, pass.tier) {
+		if account.SupportsOpenAIImageSizeTier(pass.tier) {
 			return false, ""
 		}
 		return true, openAIImageSizeTierUnsupportedReason

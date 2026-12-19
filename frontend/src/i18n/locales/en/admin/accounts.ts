@@ -725,7 +725,7 @@ export default {
           'Only applies to non-streaming Images responses of OpenAI API Key accounts. When an upstream image item has a url but no b64_json, the gateway downloads the url and fills b64_json with its base64 content (url is kept) for clients built on the official API; the response is returned unchanged if the download fails.',
         imageSizeTiers: 'Image size tiers',
         imageSizeTiersDesc:
-          'Limits the image size tiers this account serves, using the billing tiers: longest edge ≤1024 is 1K, ≤2048 is 2K, larger is 4K (2560x1440 is 4K). Requests with an explicit size are only scheduled to accounts allowing that tier; requests without a size or with auto prefer accounts without a tier limit, then accounts allowing 4K, 2K and 1K in that order. Selecting all tiers means no limit. Applies to the Images API and the Responses image generation tool.',
+          'Limits the image tiers this account serves. 8K requires explicit opt-in; missing settings or the original three tiers never enable 8K automatically. The backend preserves legacy 1K/2K boundaries and distinguishes larger 4K/8K outputs by pixel area, not only the longest edge. Explicit-size requests route only to accounts allowing that tier; auto requests keep their existing preference. Enable 8K only when the upstream model and API support it. Applies to Images and Responses image generation.',
         imageSizeTiersAtLeastOne: 'Keep at least one tier',
         endpointCapabilities: 'Endpoint capabilities',
         endpointCapabilitiesDesc:

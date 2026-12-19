@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { OPENAI_IMAGE_SIZE_TIERS, normalizeOpenAIImageSizeTiers, type OpenAIImageSizeTier } from './openaiImageSizeTiers'
+import { DEFAULT_OPENAI_IMAGE_SIZE_TIERS, OPENAI_IMAGE_SIZE_TIERS, normalizeOpenAIImageSizeTiers, type OpenAIImageSizeTier } from './openaiImageSizeTiers'
 
 const props = defineProps<{
   disabled?: boolean
   hideLabel?: boolean
   testIdPrefix?: string
 }>()
-const model = defineModel<OpenAIImageSizeTier[]>({ default: () => [...OPENAI_IMAGE_SIZE_TIERS] })
+const model = defineModel<OpenAIImageSizeTier[]>({ default: () => [...DEFAULT_OPENAI_IMAGE_SIZE_TIERS] })
 const { t } = useI18n()
 
 const isLastSelected = (tier: OpenAIImageSizeTier) => model.value.length === 1 && model.value[0] === tier
@@ -28,7 +28,7 @@ const testId = (tier: OpenAIImageSizeTier) => `${props.testIdPrefix ?? 'openai-i
 <template>
   <div>
     <label v-if="!hideLabel" class="input-label mb-2 block">{{ t('admin.accounts.openai.imageSizeTiers') }}</label>
-    <div class="grid grid-cols-3 gap-2">
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
       <label
         v-for="tier in OPENAI_IMAGE_SIZE_TIERS"
         :key="tier"

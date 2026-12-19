@@ -8,6 +8,17 @@ import { buildModelMappingObject, claudeModels, getModelsByPlatform, getPresetMa
 import { BUILTIN_PLATFORM_CATALOG, resetPlatformCatalog, setPlatformCatalog } from '@/constants/platformCatalog'
 
 describe('useModelWhitelist', () => {
+  it('offers Nano Banana 3 on Gemini without inventing an Antigravity mapping', () => {
+    expect(getModelsByPlatform('gemini')).toContain('gemini-nano-banana-3')
+    expect(getPresetMappingsByPlatform('gemini')).toContainEqual(expect.objectContaining({
+      from: 'gemini-nano-banana-3', to: 'gemini-nano-banana-3'
+    }))
+    expect(getModelsByPlatform('antigravity')).not.toContain('gemini-nano-banana-3')
+    expect(getPresetMappingsByPlatform('antigravity')).not.toContainEqual(expect.objectContaining({
+      to: 'gemini-nano-banana-3'
+    }))
+  })
+
   it('Kimi Coding Plan model options include exact K3.1 IDs', () => {
     for (const platform of ['kimi', 'moonshot']) {
       const models = getModelsByPlatform(platform)

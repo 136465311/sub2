@@ -157,3 +157,17 @@ func TestVertexUpstreamPriceMultiplier(t *testing.T) {
 	require.InDelta(t, 1.0, VertexUpstreamPriceMultiplier(anthropic, "gemini-3.7-flash", ""), 1e-12)
 	require.InDelta(t, 1.0, VertexUpstreamPriceMultiplier(nil, "gemini-3.7-flash", ""), 1e-12)
 }
+
+func TestNanoBanana3VertexGlobalOnly(t *testing.T) {
+	for _, location := range []string{"us-central1", "europe-west4", "us", "eu", "global"} {
+		account := &Account{Platform: PlatformGemini, Type: AccountTypeServiceAccount, Credentials: map[string]any{"project_id": "fixture", "location": location, "vertex_model_locations": map[string]any{"gemini-nano-banana-3": "us-central1"}}}
+		require.Equal(t, "global", account.VertexLocation("gemini-nano-banana-3"))
+		require.Equal(t, "global", resolveVertexModelLocation(location, "publishers/google/models/gemini-nano-banana-3"))
+		got, err := buildVertexGeminiAccountURL(account, "gemini-nano-banana-3", "generateContent", false, "")
+		require.NoError(t, err)
+		require.Contains(t, got, "/locations/global/")
+		require.Contains(t, got, "https://aiplatform.googleapis.com/")
+		_, err = buildVertexGeminiAccountURL(account, "gemini-nano-banana-3", "generateContent", false, "us-central1")
+		require.ErrorContains(t, err, "global cached content")
+	}
+}

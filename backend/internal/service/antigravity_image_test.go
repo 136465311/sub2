@@ -122,9 +122,19 @@ func TestExtractImageSize_InvalidSize(t *testing.T) {
 	body := []byte(`{"generationConfig":{"imageConfig":{"imageSize":"3K"}}}`)
 	require.Equal(t, "2K", NormalizeImageBillingTierOrDefault(svc.extractImageInputSize(body)))
 
-	body = []byte(`{"generationConfig":{"imageConfig":{"imageSize":"8K"}}}`)
-	require.Equal(t, "2K", NormalizeImageBillingTierOrDefault(svc.extractImageInputSize(body)))
-
 	body = []byte(`{"generationConfig":{"imageConfig":{"imageSize":"invalid"}}}`)
 	require.Equal(t, "2K", NormalizeImageBillingTierOrDefault(svc.extractImageInputSize(body)))
+}
+
+func TestExtractImageSize8K(t *testing.T) {
+	svc := &AntigravityGatewayService{}
+	body := []byte(`{"generationConfig":{"imageConfig":{"imageSize":"8K"}}}`)
+	require.Equal(t, "8K", NormalizeImageBillingTierOrDefault(svc.extractImageInputSize(body)))
+}
+
+func TestIsImageGenerationModelNanoBanana3(t *testing.T) {
+	for _, model := range []string{"gemini-nano-banana-3", "models/gemini-nano-banana-3", "GEMINI-NANO-BANANA-3"} {
+		require.True(t, isImageGenerationModel(model))
+	}
+	require.False(t, isImageGenerationModel("gemini-nano-banana-3-fake"))
 }

@@ -59,15 +59,29 @@ func vertexModelSupportsMultiRegion(model, location string) bool {
 
 // resolveVertexModelLocation 返回模型在账号区域下实际使用的区域：账号为多区域而模型不支持该多区域时用 global。
 func resolveVertexModelLocation(accountLocation, model string) string {
+	if isVertexGlobalOnlyImageModel(model) {
+		return vertexGlobalLocation
+	}
 	if isVertexMultiRegion(accountLocation) && !vertexModelSupportsMultiRegion(model, accountLocation) {
 		return vertexGlobalLocation
 	}
 	return accountLocation
 }
 
+func isVertexGlobalOnlyImageModel(model string) bool {
+	model = strings.TrimSpace(model)
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		model = model[i+1:]
+	}
+	return strings.EqualFold(model, "gemini-nano-banana-3")
+}
+
 // vertexGeminiRequestLocation 返回 Vertex Gemini 请求实际发往的区域：未配置 project_id 的 API Key 账号
 // 走 Express mode 全局端点；引用显式缓存时为缓存所在区域；其余按 VertexLocation(model)。
 func vertexGeminiRequestLocation(account *Account, model, cachedContentLocation string) string {
+	if isVertexGlobalOnlyImageModel(model) {
+		return vertexGlobalLocation
+	}
 	if account.IsVertexAPIKey() && account.VertexProjectID() == "" {
 		return vertexGlobalLocation
 	}

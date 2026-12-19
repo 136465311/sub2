@@ -19,7 +19,9 @@ func TestAccountOpenAIImageSizeTiers(t *testing.T) {
 		{name: "missing", extra: nil, want: nil},
 		{name: "empty", extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{}}, want: nil},
 		{name: "all tiers", extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{"4K", "1K", "2K"}}, want: nil},
-		{name: "unknown only", extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{"8K", 4}}, want: nil},
+		{name: "unknown only", extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{"16K", 4}}, want: nil},
+		{name: "8k opt-in", extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{"8K"}}, want: []string{"8K"}},
+		{name: "all four remain explicit", extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{"8K", "4K", "1K", "2K"}}, want: []string{"1K", "2K", "4K", "8K"}},
 		{name: "not a list", extra: map[string]any{AccountExtraOpenAIImageSizeTiers: "4K"}, want: nil},
 		{name: "ordered and case-insensitive", extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{" 2k", "1K", "2K"}}, want: []string{"1K", "2K"}},
 		{name: "string slice", extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []string{"4K"}}, want: []string{"4K"}},
@@ -35,10 +37,15 @@ func TestAccountOpenAIImageSizeTiers(t *testing.T) {
 	require.True(t, lowOnly.SupportsOpenAIImageSizeTier("2K"))
 	require.False(t, lowOnly.SupportsOpenAIImageSizeTier("4K"))
 	require.True(t, (&Account{}).SupportsOpenAIImageSizeTier("4K"))
+	require.False(t, (&Account{}).SupportsOpenAIImageSizeTier("8K"), "legacy accounts never silently opt into 8K")
+	require.False(t, (&Account{}).SupportsOpenAIImageSizeTier("16K"))
+	require.False(t, lowOnly.SupportsOpenAIImageSizeTier("8K"))
+	require.True(t, (&Account{Extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []string{"8K"}}}).SupportsOpenAIImageSizeTier("8K"))
 }
 
 func TestAccountOpenAIImageTestSize(t *testing.T) {
 	require.Empty(t, (&Account{}).OpenAIImageTestSize())
+	require.Equal(t, "8192x8192", (&Account{Extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{"8K"}}}).OpenAIImageTestSize())
 	require.Equal(t, "1024x1024", (&Account{Extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{"2K", "1K"}}}).OpenAIImageTestSize())
 	require.Equal(t, "1536x1024", (&Account{Extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{"2K", "4K"}}}).OpenAIImageTestSize())
 	require.Equal(t, "3840x2160", (&Account{Extra: map[string]any{AccountExtraOpenAIImageSizeTiers: []any{"4K"}}}).OpenAIImageTestSize())
@@ -586,4 +593,26 @@ func TestOpenAIImageSizeTierUnsupported(t *testing.T) {
 	require.True(t, unsupported, "an unrestricted account without the Responses capability cannot serve the request")
 	_, unsupported = svc.OpenAIImageSizeTierUnsupported(context.Background(), &groupID, "gpt-5.4", "3840x2160", OpenAIEndpointCapabilityChatCompletions, "")
 	require.False(t, unsupported)
+}
+
+func TestSelectAccountWithSchedulerForImages_8KRequiresExplicitOptIn(t *testing.T) {
+	for _, mode := range openAIImageSizeSchedulerModes {
+		for _, size := range []string{"8K", "8192x8192", "10880x6120"} {
+			t.Run(mode.name+"/"+size, func(t *testing.T) {
+				groupID := int64(1)
+				accounts := []Account{newOpenAIImageSizeTestAccount(1, 0), newOpenAIImageSizeTestAccount(2, 1, "4K"), newOpenAIImageSizeTestAccount(3, 10, "8K")}
+				svc := newOpenAIImageSizeSchedulerTestService(mode, accounts, nil, schedulerTestConcurrencyCache{})
+				selection, err := selectOpenAIImageSizeTestAccount(t, svc, groupID, "", size)
+				require.NoError(t, err)
+				require.NotNil(t, selection)
+				require.Equal(t, int64(3), selection.Account.ID)
+			})
+		}
+		t.Run(mode.name+"/no-opt-in", func(t *testing.T) {
+			svc := newOpenAIImageSizeSchedulerTestService(mode, []Account{newOpenAIImageSizeTestAccount(1, 0)}, nil, schedulerTestConcurrencyCache{})
+			selection, err := selectOpenAIImageSizeTestAccount(t, svc, 1, "", "8K")
+			require.Error(t, err)
+			require.Nil(t, selection)
+		})
+	}
 }

@@ -22,6 +22,8 @@ func TestIsGeminiImageGenerationIntent(t *testing.T) {
 		models []string
 		want   bool
 	}{
+		{name: "nano banana 3", models: []string{"gemini-nano-banana-3"}, want: true},
+		{name: "nano banana 3 prefixed", models: []string{"models/gemini-nano-banana-3"}, want: true},
 		{name: "pro image", models: []string{"gemini-3-pro-image"}, want: true},
 		{name: "flash image preview with prefix", models: []string{"models/gemini-3.1-flash-image-preview"}, want: true},
 		{name: "image generation experimental", models: []string{"gemini-2.0-flash-exp-image-generation"}, want: true},
@@ -106,6 +108,7 @@ func TestGeminiForwardNative_ImageGenerationDisabledGroupRejectsBeforeUpstream(t
 		body    []byte
 	}{
 		{name: "image model", model: "gemini-3-pro-image", body: textBody},
+		{name: "nano banana 3", model: "gemini-nano-banana-3", body: textBody},
 		{name: "account mapping alias to image model", model: "my-draw", mapping: map[string]any{"my-draw": "gemini-3.1-flash-image"}, body: textBody},
 		{name: "text model asking for image modality", model: "gemini-3.7-flash", body: imageModalityBody},
 	}
