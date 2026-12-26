@@ -166,12 +166,12 @@ func (m *openAIWSPassthroughUsageMeta) initFromFirstFrame(policyOutput []byte, m
 	m.storeTurnModels(m.sessionRequestModel, policyOutput)
 }
 
-func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffort(originalBody []byte, modelCandidates ...string) {
+func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffort(originalBody []byte, effectiveTargetModel string, clientModelCandidates ...string) {
 	if m == nil {
 		return
 	}
-	candidates := append([]string{m.sessionRequestModel}, modelCandidates...)
-	m.requestedReasoningEffort.Store(CanonicalRequestedReasoningEffort(originalBody, candidates...))
+	clientModel := firstNonEmpty(append(clientModelCandidates, m.sessionRequestModel)...)
+	m.requestedReasoningEffort.Store(ResolveRequestedReasoningEffort(originalBody, clientModel, effectiveTargetModel))
 }
 
 func (m *openAIWSPassthroughUsageMeta) updateSessionRequestModel(payload []byte) {
@@ -824,7 +824,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// goroutine）和 OnTurnComplete / final result（runUpstreamToClient
 	// goroutine）之间同步当前 turn 的 usage metadata。
 	usageMeta.initFromFirstFrame(firstClientMessage, capturedSessionModel)
-	usageMeta.captureRequestedReasoningEffort(originalFirstClientMessage, capturedSessionModel)
+	usageMeta.captureRequestedReasoningEffort(originalFirstClientMessage, capturedSessionModel, initialRequestModel)
 	_, initialUpstreamModel := usageMeta.turnModels(initialRequestModel)
 	SetOpsUpstreamModel(c, initialUpstreamModel)
 	wsURL, err := s.buildOpenAIResponsesWSURL(account)
@@ -1051,6 +1051,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					payload = accountScopedPayload
 				}
 			}
+			var originalResponseCreate []byte
 			if isResponseCreate {
 				if responsesLite {
 					litePayload, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(payload, account)
@@ -1059,13 +1060,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 					payload = litePayload
 				}
-				originalResponseCreate := payload
+				originalResponseCreate = payload
 				if next, policyErr := applyOpenAIWSReasoningEffortPolicy(payload, hooks); policyErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 				} else {
 					payload = next
 				}
-				usageMeta.captureRequestedReasoningEffort(originalResponseCreate)
 			}
 			turnNo := int(completedTurns.Load()) + 1
 			if turnNo < 2 {
@@ -1146,6 +1146,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			//     覆盖（Store(nil)），因为 OpenAI 上游对该帧实际不传
 			//     service_tier 时按 default 处理，billing 应如实反映。
 			if policyErr == nil && blocked == nil && isResponseCreate {
+				usageMeta.captureRequestedReasoningEffort(originalResponseCreate, model, requestModelForThisFrame)
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
 				SetOpsUpstreamModel(c, actualModel)
@@ -1319,8 +1320,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}
-				if (eventType == "error" || eventType == "response.failed") && markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
-					return nil
+				switch eventType {
+				case "error", "response.failed":
+					if markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
+						return nil
+					}
+				case "response.incomplete":
+					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
+				default:
+					if IsOpenAIRefusalStreamEvent(eventType, payload) {
+						MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
+					}
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
@@ -1529,7 +1539,11 @@ func openAIWSPassthroughRelayClientClose(exit openaiwsv2.RelayExit, completedTur
 func markOpenAIWSV2PassthroughCyberPolicy(c *gin.Context, payload []byte) bool {
 	usage := OpenAIUsage{}
 	parseOpenAIWSResponseUsageFromCompletedEvent(payload, &usage)
-	return markOpenAICyberPolicyEvent(c, payload, http.StatusOK, &usage)
+	if markOpenAICyberPolicyEvent(c, payload, http.StatusOK, &usage) {
+		return true
+	}
+	MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
+	return false
 }
 
 func (s *OpenAIGatewayService) mapOpenAIWSPassthroughDialError(

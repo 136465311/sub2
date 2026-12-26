@@ -395,6 +395,7 @@ func TestOllamaProbeCallback_StaleLongDoesNotOverrideNewShort(t *testing.T) {
 	require.Equal(t, 1, scheduler.count())
 
 	// An admin / newer policy re-arms the account to a fresh SHORT cooldown.
+	// Two consecutive clock reads can be equal, so derive a distinct CAS value.
 	previousReset := repo.currentReset(acct.ID)
 	require.NotNil(t, previousReset)
 	newShort := previousReset.Add(time.Second)
