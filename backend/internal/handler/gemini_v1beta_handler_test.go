@@ -288,3 +288,62 @@ func TestGeminiV1BetaGetModel_CompositeAntigravityRoute(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	})
 }
+
+func TestGeminiFailoverExhausted_InvalidRequestPassesOriginalStatusAndBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"error":{"code":"invalid_request","message":"json: cannot unmarshal object into Go struct field .Alias.generationConfig.Alias.candidateCount of type int (request id: 202612260240377586790638268d9d6SD9lVFxM)","param":"","type":"new_api_error"}}`)
+
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "400 remains 400", status: http.StatusBadRequest},
+		{name: "502 remains 502", status: http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-nano-banana-3:generateContent", nil)
+
+			(&GatewayHandler{}).handleGeminiFailoverExhausted(c, &service.UpstreamFailoverError{
+				StatusCode:   tc.status,
+				ResponseBody: body,
+			})
+
+			require.Equal(t, tc.status, rec.Code)
+			require.Equal(t, body, rec.Body.Bytes())
+		})
+	}
+}
+
+func TestGeminiFailoverExhausted_Nonmatching502KeepsGenericMapping(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-nano-banana-3:generateContent", nil)
+
+	(&GatewayHandler{}).handleGeminiFailoverExhausted(c, &service.UpstreamFailoverError{
+		StatusCode:   http.StatusBadGateway,
+		ResponseBody: []byte(`{"error":{"code":"upstream_failure","message":"backend unavailable"}}`),
+	})
+
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.JSONEq(t, `{"error":{"code":502,"message":"Upstream service temporarily unavailable","status":"INTERNAL"}}`, rec.Body.String())
+}
+
+func TestGeminiFailoverExhausted_InvalidRequestDoesNotPassthroughAntigravity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-nano-banana-3:generateContent", nil)
+	c.Request = req.WithContext(service.WithResolvedTargetPlatform(req.Context(), service.PlatformAntigravity))
+	body := []byte(`{"error":{"code":"invalid_request","message":"bad parameter","param":"","type":"new_api_error"}}`)
+
+	(&GatewayHandler{}).handleGeminiFailoverExhausted(c, &service.UpstreamFailoverError{
+		StatusCode:   http.StatusBadRequest,
+		ResponseBody: body,
+	})
+
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.NotEqual(t, string(body), rec.Body.String())
+}

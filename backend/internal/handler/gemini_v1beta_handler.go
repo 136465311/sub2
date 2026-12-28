@@ -926,6 +926,21 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
 
+	// Gemini 原生接口的 invalid_request 响应保留上游 HTTP 状态和响应体，不再封装。
+	if isGeminiInvalidRequestPassthrough(c, statusCode, responseBody) {
+		contentType := "application/json"
+		if failoverErr.ResponseHeaders != nil {
+			if upstreamContentType := failoverErr.ResponseHeaders.Get("Content-Type"); upstreamContentType != "" {
+				contentType = upstreamContentType
+			}
+		}
+
+		service.SetOpsLocalErrorType(c, "invalid_request_error", "invalid_request")
+		service.MarkResponseCommitted(c)
+		c.Data(statusCode, contentType, responseBody)
+		return
+	}
+
 	// 先检查透传规则
 	if h.errorPassthroughService != nil && len(responseBody) > 0 {
 		if rule := h.errorPassthroughService.MatchRule(service.PlatformGemini, statusCode, responseBody); rule != nil {
@@ -958,6 +973,35 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 	// 使用默认的错误映射
 	status, message := mapGeminiUpstreamError(statusCode)
 	googleError(c, status, message)
+}
+
+func isGeminiInvalidRequestPassthrough(c *gin.Context, statusCode int, responseBody []byte) bool {
+	if c == nil || statusCode < http.StatusBadRequest || statusCode > 599 || !isGeminiInvalidRequestErrorBody(responseBody) {
+		return false
+	}
+	if forcePlatform, ok := middleware.GetForcePlatformFromContext(c); ok && forcePlatform != service.PlatformGemini {
+		return false
+	}
+	if c.Request != nil {
+		if platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok && platform != service.PlatformGemini {
+			return false
+		}
+	}
+	return true
+}
+
+func isGeminiInvalidRequestErrorBody(responseBody []byte) bool {
+	if len(responseBody) == 0 {
+		return false
+	}
+	var payload struct {
+		Error struct {
+			Code string `json:"code"`
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(responseBody, &payload) == nil &&
+		payload.Error.Code == "invalid_request" && payload.Error.Type == "new_api_error"
 }
 
 func mapGeminiUpstreamError(statusCode int) (int, string) {
