@@ -289,16 +289,17 @@ func TestGeminiV1BetaGetModel_CompositeAntigravityRoute(t *testing.T) {
 	})
 }
 
-func TestGeminiFailoverExhausted_InvalidRequestPassesOriginalStatusAndBody(t *testing.T) {
+func TestGeminiFailoverExhausted_InvalidRequestNormalizesTo400AndPassesBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"error":{"code":"invalid_request","message":"json: cannot unmarshal object into Go struct field .Alias.generationConfig.Alias.candidateCount of type int (request id: 202612260240377586790638268d9d6SD9lVFxM)","param":"","type":"new_api_error"}}`)
 
 	for _, tc := range []struct {
-		name   string
-		status int
+		name           string
+		upstreamStatus int
 	}{
-		{name: "400 remains 400", status: http.StatusBadRequest},
-		{name: "502 remains 502", status: http.StatusBadGateway},
+		{name: "upstream 400 remains 400", upstreamStatus: http.StatusBadRequest},
+		{name: "upstream 500 becomes 400", upstreamStatus: http.StatusInternalServerError},
+		{name: "upstream 502 becomes 400", upstreamStatus: http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -306,11 +307,11 @@ func TestGeminiFailoverExhausted_InvalidRequestPassesOriginalStatusAndBody(t *te
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-nano-banana-3:generateContent", nil)
 
 			(&GatewayHandler{}).handleGeminiFailoverExhausted(c, &service.UpstreamFailoverError{
-				StatusCode:   tc.status,
+				StatusCode:   tc.upstreamStatus,
 				ResponseBody: body,
 			})
 
-			require.Equal(t, tc.status, rec.Code)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
 			require.Equal(t, body, rec.Body.Bytes())
 		})
 	}

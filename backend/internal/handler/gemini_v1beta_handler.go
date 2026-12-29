@@ -926,7 +926,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
 
-	// Gemini 原生接口的 invalid_request 响应保留上游 HTTP 状态和响应体，不再封装。
+	// Gemini 原生参数类型错误由结构化错误体确认；即使上游误报 5xx，也按客户端 400 返回并保留原始响应体。
 	if isGeminiInvalidRequestPassthrough(c, statusCode, responseBody) {
 		contentType := "application/json"
 		if failoverErr.ResponseHeaders != nil {
@@ -937,7 +937,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 
 		service.SetOpsLocalErrorType(c, "invalid_request_error", "invalid_request")
 		service.MarkResponseCommitted(c)
-		c.Data(statusCode, contentType, responseBody)
+		c.Data(http.StatusBadRequest, contentType, responseBody)
 		return
 	}
 
