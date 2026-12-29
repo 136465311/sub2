@@ -133,6 +133,22 @@ func TestGeminiForwardNative_CustomCodesMiss400HiddenAs500(t *testing.T) {
 	require.NotContains(t, rec.Body.String(), geminiSkippedTestUpstreamMsg, "上游细节不应透传给客户端")
 }
 
+func TestGeminiForwardNative_CustomCodesMissInvalidRequest400Passthrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstreamBody := `{"error":{"code":"invalid_request","message":"json: cannot unmarshal object into Go struct field .Alias.generationConfig.Alias.candidateCount of type int (request id: 202612260240377586790638268d9d6SD9lVFxM)","param":"","type":"new_api_error"}}`
+	svc, _ := newGeminiSkippedWriteService(http.StatusBadRequest, upstreamBody)
+	c, rec := newGeminiNativeTestContext(t)
+
+	result, err := svc.ForwardNative(context.Background(), c, geminiCustomCodesAPIKeyAccount(),
+		"gemini-2.5-flash", "generateContent", false, []byte(`{"contents":[{"role":"user","parts":[{"text":"Generate a cat."}]}]}`))
+
+	require.Nil(t, result)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "gemini upstream error: 400")
+	require.Equal(t, http.StatusBadRequest, rec.Code, "参数类型错误必须保留上游 HTTP 400")
+	require.Equal(t, upstreamBody, rec.Body.String(), "参数类型错误响应体必须逐字节透传")
+}
+
 func TestGeminiForwardNative_CustomCodesMiss500Failover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc, _ := newGeminiSkippedWriteService(http.StatusInternalServerError, `{"error":{"message":"internal"}}`)

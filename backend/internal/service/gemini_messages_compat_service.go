@@ -1465,6 +1465,10 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				if failoverErr := s.skippedErrorPolicyFailoverError(c, account, resp.StatusCode, respBody, requestID); failoverErr != nil {
 					return nil, failoverErr
 				}
+				// 自定义错误码未命中时，Gemini 原生参数类型错误仍按上游 400 和原始响应体返回。
+				if account.Platform == PlatformGemini && resp.StatusCode == http.StatusBadRequest && isGeminiNativeInvalidRequestErrorBody(respBody) {
+					return nil, s.writeGeminiNativeUpstreamError(c, account, resp, respBody, requestID, isOAuth)
+				}
 				if account.IsCustomErrorCodesEnabled() {
 					return nil, s.writeGeminiCustomCodeSkippedError(c, account, resp.StatusCode, requestID, respBody, func() {
 						_ = s.writeGoogleError(c, http.StatusInternalServerError, geminiCustomCodeSkippedClientMessage)
@@ -1810,6 +1814,20 @@ func (s *GeminiMessagesCompatService) boundCacheUpstreamPassthroughError(c *gin.
 // geminiCustomCodeSkippedClientMessage 自定义错误码未命中时对客户端隐藏上游细节的固定文案，
 // 与 OpenAI 网关路径同场景的文案一致。
 const geminiCustomCodeSkippedClientMessage = "Upstream gateway error"
+
+func isGeminiNativeInvalidRequestErrorBody(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	var payload struct {
+		Error struct {
+			Code string `json:"code"`
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &payload) == nil &&
+		payload.Error.Code == "invalid_request" && payload.Error.Type == "new_api_error"
+}
 
 // upstreamErrorDetail 按配置截断上游错误响应体，用于 ops 错误日志的 Detail 字段；
 // 未开启 LogUpstreamErrorBody 时返回空。
