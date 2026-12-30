@@ -130,6 +130,51 @@
         </div>
       </section>
 
+      <section class="card space-y-4 p-4" aria-labelledby="profit-adjustment-title">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="profit-adjustment-title" class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.profitAnalysis.manualAdjustment') }}</h2>
+          <span class="text-sm tabular-nums text-gray-600 dark:text-gray-300" data-test="adjustment-total">{{ t('admin.profitAnalysis.adjustmentTotal') }} {{ formatAdjustmentAmount(report?.summary.manual_adjustment ?? 0) }}</span>
+        </div>
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.profitAnalysis.adjustmentHint') }}</p>
+        <form data-test="adjustment-form" novalidate @submit.prevent="saveAdjustment">
+          <fieldset :disabled="savingAdjustment" class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[160px_140px_180px_minmax(180px,1fr)_auto] xl:items-end">
+            <div>
+              <label for="profit-adjustment-date" class="input-label">{{ t('admin.profitAnalysis.adjustmentDate') }}</label>
+              <input id="profit-adjustment-date" v-model="adjustmentForm.date" type="date" min="0001-01-01" max="9999-12-31" required class="input" />
+            </div>
+            <div>
+              <label for="profit-adjustment-direction" class="input-label">{{ t('admin.profitAnalysis.adjustmentDirection') }}</label>
+              <select id="profit-adjustment-direction" v-model="adjustmentForm.direction" class="input">
+                <option value="increase">{{ t('admin.profitAnalysis.increaseProfit') }}</option>
+                <option value="decrease">{{ t('admin.profitAnalysis.decreaseProfit') }}</option>
+              </select>
+            </div>
+            <div>
+              <label for="profit-adjustment-amount" class="input-label">{{ t('admin.profitAnalysis.adjustmentAmount') }}</label>
+              <input id="profit-adjustment-amount" v-model="adjustmentForm.amount" type="number" min="0.000001" max="1000000000" step="0.000001" required class="input" />
+            </div>
+            <div>
+              <label for="profit-adjustment-note" class="input-label">{{ t('admin.profitAnalysis.adjustmentNote') }}</label>
+              <input id="profit-adjustment-note" v-model="adjustmentForm.note" type="text" maxlength="500" class="input" :placeholder="t('admin.profitAnalysis.adjustmentNotePlaceholder')" />
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="savingAdjustment" data-test="save-adjustment">{{ savingAdjustment ? t('admin.profitAnalysis.savingAdjustment') : t('admin.profitAnalysis.saveAdjustment') }}</button>
+          </fieldset>
+        </form>
+        <p v-if="savedAdjustment" role="status" class="text-sm text-emerald-600 dark:text-emerald-400" data-test="adjustment-saved">{{ t('admin.profitAnalysis.adjustmentSaved') }} {{ savedAdjustment.date }} · {{ formatAdjustmentAmount(savedAdjustment.amount) }}</p>
+        <p v-if="savedAdjustmentOutsideRange" class="text-xs text-amber-600 dark:text-amber-400" data-test="adjustment-outside-range">{{ t('admin.profitAnalysis.adjustmentOutsideRange') }}</p>
+        <p v-if="hasEntityFilters" class="text-xs text-amber-600 dark:text-amber-400" data-test="adjustment-filtered">{{ t('admin.profitAnalysis.adjustmentFiltered') }}</p>
+        <details v-if="report?.adjustments?.length" class="border-t border-gray-100 pt-3 dark:border-dark-700">
+          <summary class="cursor-pointer text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('admin.profitAnalysis.adjustmentHistory') }} ({{ report.adjustments.length }})</summary>
+          <ul class="mt-2 max-h-56 space-y-2 overflow-y-auto" data-test="adjustment-history">
+            <li v-for="adjustment in report.adjustments" :key="adjustment.id" class="flex flex-wrap gap-x-4 gap-y-1 rounded-lg bg-gray-50 px-3 py-2 text-sm dark:bg-dark-800">
+              <span class="tabular-nums text-gray-600 dark:text-gray-300">{{ adjustment.date }}</span>
+              <span class="tabular-nums font-medium" :class="adjustment.amount >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'">{{ formatAdjustmentAmount(adjustment.amount) }}</span>
+              <span class="min-w-0 break-all text-gray-500 dark:text-gray-400">{{ adjustment.note || '—' }}</span>
+            </li>
+          </ul>
+        </details>
+      </section>
+
       <div v-if="report?.summary.unpriced_image_requests" class="flex flex-col gap-1 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/10 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
         <span>{{ t('admin.profitAnalysis.costCoverageHint') }}</span>
         <span class="font-medium tabular-nums">
@@ -234,7 +279,8 @@ import type {
   ProfitAnalysisGroupRow,
   ProfitAnalysisModelRow,
   ProfitAnalysisReport,
-  ProfitAnalysisUserRow
+  ProfitAnalysisUserRow,
+  ProfitAdjustment
 } from '@/api/admin/profit'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
@@ -275,6 +321,11 @@ const activeTab = ref<RankingTab>('accounts')
 const imageCostEnabled = ref(false)
 const imageCostGroupId = ref<number | null>(null)
 const imageCostPerImage = ref(0.06)
+const adjustmentForm = reactive({ date: toDateString(today), direction: 'increase', amount: '', note: '' })
+const savingAdjustment = ref(false)
+const savedAdjustment = ref<ProfitAdjustment | null>(null)
+const hasEntityFilters = computed(() => Boolean(filters.account_id || filters.user_id || filters.group_id || filters.model.trim() || filters.billing_type !== null))
+const savedAdjustmentOutsideRange = computed(() => Boolean(savedAdjustment.value && (savedAdjustment.value.date < startDate.value || savedAdjustment.value.date > endDate.value)))
 
 const accountSearch = ref('')
 const accountResults = ref<SimpleAccount[]>([])
@@ -408,6 +459,46 @@ function formatMoney(value: number): string {
 
 function formatPercent(value: number): string {
   return `${(value * 100).toFixed(2)}%`
+}
+
+function formatAdjustmentAmount(value: number): string {
+  return new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6, signDisplay: 'exceptZero' }).format(value)
+}
+
+async function saveAdjustment() {
+  if (savingAdjustment.value || disposed) return
+  const date = adjustmentForm.date
+  const parsedDate = new Date(`${date}T00:00:00Z`)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < '0001-01-01' || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
+    appStore.showError(t('admin.profitAnalysis.invalidAdjustmentDate'))
+    return
+  }
+  const rawAmount = String(adjustmentForm.amount).trim()
+  const amount = Number(rawAmount)
+  if (!/^\d+(?:\.\d{1,6})?$/.test(rawAmount) || !Number.isFinite(amount) || amount <= 0 || amount > 1_000_000_000) {
+    appStore.showError(t('admin.profitAnalysis.invalidAdjustmentAmount'))
+    return
+  }
+  const note = adjustmentForm.note.trim()
+  if ([...note].length > 500) {
+    appStore.showError(t('admin.profitAnalysis.invalidAdjustmentNote'))
+    return
+  }
+  savingAdjustment.value = true
+  try {
+    const adjustment = await adminProfitAPI.createProfitAdjustment({ date, amount: adjustmentForm.direction === 'decrease' ? -amount : amount, note })
+    if (disposed) return
+    savedAdjustment.value = adjustment
+    adjustmentForm.amount = ''
+    adjustmentForm.note = ''
+    // Keep the saved confirmation even if reloading the report fails, so a retry
+    // of the read cannot be mistaken for a failed write and duplicate the entry.
+    await loadReport()
+  } catch (error: unknown) {
+    if (!disposed) appStore.showError(extractI18nErrorMessage(error, t, 'admin.profitAnalysis', t('admin.profitAnalysis.failedToSaveAdjustment')))
+  } finally {
+    savingAdjustment.value = false
+  }
 }
 
 function buildFilters() {

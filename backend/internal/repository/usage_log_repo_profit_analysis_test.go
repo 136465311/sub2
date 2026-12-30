@@ -63,6 +63,9 @@ func TestUsageLogRepositoryGetProfitAnalysisKeepsUnpricedImagesOutOfEstimatedCos
 			"cost_coverage", "image_count", "unpriced_image_requests", "unpriced_image_revenue", "image_cost_override_requests",
 		}).
 			AddRow("summary", "", "", int64(2), 0.14, 0.06, 0.01, 0.142857142857, 0.5, int64(1), int64(1), 0.07, int64(0)))
+	mock.ExpectQuery("(?s)SELECT id, TO_CHAR.*FROM profit_adjustments").
+		WithArgs("2026-12-01", "2026-12-02").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "date", "amount", "note", "created_at"}))
 
 	got, err := repo.GetProfitAnalysis(context.Background(), usagestats.ProfitAnalysisFilters{StartTime: start, EndTime: end, Timezone: "Asia/Shanghai"})
 	require.NoError(t, err)
@@ -89,6 +92,9 @@ func TestUsageLogRepositoryGetProfitAnalysisCountsUngroupedImagesAsUnpriced(t *t
 			"dimension", "dimension_key", "dimension_label", "requests", "revenue", "estimated_cost", "profit", "margin",
 			"cost_coverage", "image_count", "unpriced_image_requests", "unpriced_image_revenue", "image_cost_override_requests",
 		}).AddRow("summary", "", "", int64(1), 0.07, 0.0, 0.0, 0.0, 0.0, int64(1), int64(1), 0.07, int64(0)))
+	mock.ExpectQuery("(?s)SELECT id, TO_CHAR.*FROM profit_adjustments").
+		WithArgs("2026-12-01", "2026-12-02").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "date", "amount", "note", "created_at"}))
 
 	got, err := repo.GetProfitAnalysis(context.Background(), usagestats.ProfitAnalysisFilters{
 		StartTime: start, EndTime: end, Timezone: "Asia/Shanghai", ImageGroupID: 7, ImageCostPerImage: &imageCost,

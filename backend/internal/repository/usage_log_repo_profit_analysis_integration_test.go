@@ -250,6 +250,48 @@ func TestUsageLogRepositoryGetProfitAnalysisPostgresDateWindow(t *testing.T) {
 	}
 }
 
+func TestUsageLogRepositoryProfitAdjustmentsPostgres(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db := newProfitAnalysisIntegrationDB(t, ctx)
+	repo := &usageLogRepository{sql: db}
+	for _, input := range []usagestats.CreateProfitAdjustmentInput{
+		{Date: "2026-11-30", Amount: "100", CreatedBy: 11},
+		{Date: "2026-12-01", Amount: "10.250001", Note: "increase", CreatedBy: 11},
+		{Date: "2026-12-01", Amount: "-2.000001", Note: "decrease", CreatedBy: 11},
+		{Date: "2026-12-02", Amount: "-3.25", Note: "adjustment only day", CreatedBy: 11},
+		{Date: "2026-12-03", Amount: "100", CreatedBy: 11},
+	} {
+		_, err := repo.CreateProfitAdjustment(ctx, input)
+		require.NoError(t, err)
+	}
+	location, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, location)
+	filters := usagestats.ProfitAnalysisFilters{StartTime: start, EndTime: start.AddDate(0, 0, 2), Timezone: "Asia/Shanghai"}
+	// Recreate the repository to prove entries are read from persistent storage.
+	reloaded := &usageLogRepository{sql: db}
+	got, err := reloaded.GetProfitAnalysis(ctx, filters)
+	require.NoError(t, err)
+	require.Len(t, got.Adjustments, 3)
+	require.Equal(t, 5.0, got.Summary.ManualAdjustment)
+	require.InDelta(t, 5.64, got.Summary.Profit, 1e-9)
+	require.InDelta(t, 5.64, got.Summary.Margin, 1e-9)
+	require.InDelta(t, 1.4, got.Summary.Revenue, 1e-9)
+	require.InDelta(t, .36, got.Summary.EstimatedCost, 1e-9)
+	require.Len(t, got.Daily, 2)
+	require.InDelta(t, 8.89, got.Daily[0].Profit, 1e-9)
+	require.Equal(t, 8.25, got.Daily[0].ManualAdjustment)
+	require.Equal(t, -3.25, got.Daily[1].Profit)
+	require.Zero(t, got.Daily[1].Revenue)
+	filters.UserID = 11
+	filtered, err := reloaded.GetProfitAnalysis(ctx, filters)
+	require.NoError(t, err)
+	require.Empty(t, filtered.Adjustments)
+	require.Zero(t, filtered.Summary.ManualAdjustment)
+	require.InDelta(t, .64, filtered.Summary.Profit, 1e-9)
+}
+
 func newProfitAnalysisIntegrationDB(t *testing.T, ctx context.Context) *sql.DB {
 	t.Helper()
 	schema := pq.QuoteIdentifier(fmt.Sprintf("profit_analysis_%d", time.Now().UnixNano()))
@@ -272,6 +314,14 @@ func newProfitAnalysisIntegrationDB(t *testing.T, ctx context.Context) *sql.DB {
 		CREATE TABLE users (id BIGINT PRIMARY KEY, email TEXT NOT NULL);
 		CREATE TABLE accounts (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
 		CREATE TABLE groups (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
+		CREATE TABLE profit_adjustments (
+			id BIGSERIAL PRIMARY KEY,
+			adjustment_date DATE NOT NULL,
+			amount NUMERIC(16,6) NOT NULL,
+			note VARCHAR(500) NOT NULL DEFAULT '',
+			created_by BIGINT REFERENCES users(id),
+			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
 		CREATE TABLE usage_logs (
 			id BIGINT PRIMARY KEY,
 			user_id BIGINT NOT NULL REFERENCES users(id),

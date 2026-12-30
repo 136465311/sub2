@@ -246,6 +246,12 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := r.applyProfitAdjustments(ctx, filters, response); err != nil {
+		return nil, err
+	}
 	if filters.ImageCostPerImage != nil {
 		response.CostRule = &usagestats.ProfitAnalysisCostRule{
 			Type: "manual_image_unit_cost", GroupID: filters.ImageGroupID,

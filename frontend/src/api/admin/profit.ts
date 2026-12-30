@@ -26,6 +26,7 @@ export interface ProfitAnalysisMetricRow {
 export interface ProfitAnalysisSummary extends ProfitAnalysisMetricRow {
   unpriced_image_requests: number
   unpriced_image_revenue: number
+  manual_adjustment: number
 }
 
 export interface ProfitAnalysisDailyPoint {
@@ -33,6 +34,18 @@ export interface ProfitAnalysisDailyPoint {
   revenue: number
   estimated_cost: number
   profit: number
+  manual_adjustment: number
+}
+
+export interface ProfitAdjustmentInput {
+  date: string
+  amount: number
+  note: string
+}
+
+export interface ProfitAdjustment extends ProfitAdjustmentInput {
+  id: number
+  created_at: string
 }
 
 export interface ProfitAnalysisAccountRow extends ProfitAnalysisMetricRow {
@@ -61,6 +74,7 @@ export interface ProfitAnalysisReport {
   users: ProfitAnalysisUserRow[]
   groups: ProfitAnalysisGroupRow[]
   models: ProfitAnalysisModelRow[]
+  adjustments: ProfitAdjustment[]
 }
 
 export async function getProfitAnalysis(
@@ -74,6 +88,12 @@ export async function getProfitAnalysis(
   return data
 }
 
+export async function createProfitAdjustment(input: ProfitAdjustmentInput): Promise<ProfitAdjustment> {
+  const { data } = await apiClient.post<ProfitAdjustment>('/admin/usage/profit-adjustments', input)
+  return data
+}
+
 export const adminProfitAPI = {
-  getProfitAnalysis
+  getProfitAnalysis,
+  createProfitAdjustment
 }

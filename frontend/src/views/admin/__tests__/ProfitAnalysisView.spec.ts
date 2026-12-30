@@ -5,15 +5,16 @@ import type { ProfitAnalysisFilters, ProfitAnalysisReport } from '@/api/admin/pr
 import Select from '@/components/common/Select.vue'
 import ProfitAnalysisView from '../ProfitAnalysisView.vue'
 
-const { getProfitAnalysis, getGroups, listAccounts, searchUsers, showError } = vi.hoisted(() => ({
+const { getProfitAnalysis, createProfitAdjustment, getGroups, listAccounts, searchUsers, showError } = vi.hoisted(() => ({
   getProfitAnalysis: vi.fn(),
+  createProfitAdjustment: vi.fn(),
   getGroups: vi.fn(),
   listAccounts: vi.fn(),
   searchUsers: vi.fn(),
   showError: vi.fn()
 }))
 
-vi.mock('@/api/admin/profit', () => ({ adminProfitAPI: { getProfitAnalysis } }))
+vi.mock('@/api/admin/profit', () => ({ adminProfitAPI: { getProfitAnalysis, createProfitAdjustment } }))
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     groups: { getAllIncludingInactive: getGroups },
@@ -58,12 +59,13 @@ function mountView() {
 function report(overrides: Partial<ProfitAnalysisReport['summary']> = {}): ProfitAnalysisReport {
   const metrics = { requests: 3, revenue: 10, estimated_cost: 6, profit: 4, margin: 0.4, cost_coverage: 1, image_count: 2 }
   return {
-    summary: { ...metrics, unpriced_image_requests: 0, unpriced_image_revenue: 0, ...overrides },
-    daily: [{ date: '2026-12-01', revenue: 10, estimated_cost: 6, profit: 4 }],
+    summary: { ...metrics, unpriced_image_requests: 0, unpriced_image_revenue: 0, manual_adjustment: 0, ...overrides },
+    daily: [{ date: '2026-12-01', revenue: 10, estimated_cost: 6, profit: 4, manual_adjustment: 0 }],
     accounts: [{ ...metrics, account_id: 21, account_name: 'Banana account' }],
     users: [{ ...metrics, user_id: 11, email: 'customer@example.test' }],
     groups: [{ ...metrics, group_id: 31, group_name: 'Banana group' }],
-    models: [{ ...metrics, model: 'banana-image' }]
+    models: [{ ...metrics, model: 'banana-image' }],
+    adjustments: []
   }
 }
 
@@ -105,6 +107,7 @@ function metricValue(wrapper: VueWrapper, label: string) {
 beforeEach(() => {
   getGroups.mockReset().mockResolvedValue([{ id: 31, name: '香蕉3生图' }, { id: 32, name: 'Other group' }])
   getProfitAnalysis.mockReset().mockResolvedValue(report())
+  createProfitAdjustment.mockReset().mockImplementation(async (input) => ({ ...input, id: 1, created_at: '2026-12-01T12:00:00Z' }))
   listAccounts.mockReset().mockResolvedValue({ items: [{ id: 21, name: 'Banana account' }] })
   searchUsers.mockReset().mockResolvedValue([{ id: 11, email: 'customer@example.test', deleted: false }])
   showError.mockReset()
@@ -117,6 +120,135 @@ afterEach(() => {
 })
 
 describe('ProfitAnalysisView mounted interactions', () => {
+  it.each([
+    ['increase', 2.125, 6.125],
+    ['decrease', -2.125, 1.875]
+  ])('saves a dated %s adjustment and reloads total profit and trend', async (direction, amount, profit) => {
+    const updated = report({ profit: Number(profit), margin: Number(profit) / 10, manual_adjustment: Number(amount) })
+    updated.daily[0] = { ...updated.daily[0]!, profit: Number(profit), manual_adjustment: Number(amount) }
+    updated.adjustments = [{ id: 1, date: '2026-12-01', amount: Number(amount), note: 'Extra expense', created_at: '2026-12-01T12:00:00Z' }]
+    getProfitAnalysis.mockResolvedValueOnce(report()).mockResolvedValueOnce(updated)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-date').setValue('2026-12-01')
+    await wrapper.get('#profit-adjustment-direction').setValue(direction)
+    await wrapper.get('#profit-adjustment-amount').setValue('2.125')
+    await wrapper.get('#profit-adjustment-note').setValue('  Extra expense  ')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+    expect(createProfitAdjustment).toHaveBeenCalledTimes(1)
+    expect(createProfitAdjustment).toHaveBeenCalledWith({ date: '2026-12-01', amount, note: 'Extra expense' })
+    expect(getProfitAnalysis).toHaveBeenCalledTimes(2)
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe(`$${Number(profit).toFixed(4)}`)
+    expect(wrapper.findComponent({ name: 'Line' }).props('data').datasets[2].data).toEqual([profit])
+    expect(wrapper.get('[data-test="adjustment-history"]').text()).toContain('Extra expense')
+    expect(wrapper.get('[data-test="adjustment-saved"]').text()).toContain('2026-12-01')
+    expect(wrapper.get<HTMLInputElement>('#profit-adjustment-amount').element.value).toBe('')
+    expect(wrapper.get<HTMLInputElement>('#profit-adjustment-note').element.value).toBe('')
+    expect(showError).not.toHaveBeenCalled()
+  })
+
+  it('disables saving and prevents duplicate writes while an adjustment is in flight', async () => {
+    const save = deferred<{ id: number; date: string; amount: number; note: string; created_at: string }>()
+    createProfitAdjustment.mockReturnValueOnce(save.promise)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-amount').setValue('1')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    expect(createProfitAdjustment).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-test="save-adjustment"]').attributes('disabled')).toBeDefined()
+    save.resolve({ id: 1, date: '2026-12-01', amount: 1, note: '', created_at: '2026-12-01T12:00:00Z' })
+    await flushPromises()
+    expect(wrapper.get('[data-test="save-adjustment"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps the date and amount after a failed adjustment and permits retry', async () => {
+    createProfitAdjustment.mockRejectedValueOnce({ message: 'Write failed' })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-date').setValue('2000-01-01')
+    await wrapper.get('#profit-adjustment-amount').setValue('1.5')
+    await wrapper.get('#profit-adjustment-note').setValue('Keep me')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('Write failed')
+    expect(wrapper.get<HTMLInputElement>('#profit-adjustment-date').element.value).toBe('2000-01-01')
+    expect(wrapper.get<HTMLInputElement>('#profit-adjustment-amount').element.value).toBe('1.5')
+    expect(wrapper.get<HTMLInputElement>('#profit-adjustment-note').element.value).toBe('Keep me')
+    expect(getProfitAnalysis).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+    expect(createProfitAdjustment).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-test="adjustment-outside-range"]').text()).toContain('admin.profitAnalysis.adjustmentOutsideRange')
+  })
+
+  it('keeps the saved confirmation if report refresh fails so the write is not repeated', async () => {
+    getProfitAnalysis.mockResolvedValueOnce(report()).mockRejectedValueOnce({ message: 'Read failed' }).mockResolvedValueOnce(report())
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-amount').setValue('1')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('Read failed')
+    expect(wrapper.get('[data-test="adjustment-saved"]').exists()).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('#profit-adjustment-amount').element.value).toBe('')
+    await button(wrapper, 'admin.profitAnalysis.refresh').trigger('click')
+    await flushPromises()
+    expect(createProfitAdjustment).toHaveBeenCalledTimes(1)
+    expect(getProfitAnalysis).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['', '0', '-1', '0.0000001', '1.1234567', '1000000001'])('rejects invalid adjustment amount %j', async (amount) => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-amount').setValue(amount)
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    expect(createProfitAdjustment).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.profitAnalysis.invalidAdjustmentAmount')
+  })
+
+  it('rejects an empty date and does not write an adjustment', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-date').setValue('')
+    await wrapper.get('#profit-adjustment-amount').setValue('1')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    expect(createProfitAdjustment).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.profitAnalysis.invalidAdjustmentDate')
+  })
+
+  it('accepts six-decimal adjustments without rounding them to display precision', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-amount').setValue('0.000001')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+    expect(createProfitAdjustment).toHaveBeenCalledWith(expect.objectContaining({ amount: 0.000001 }))
+    expect(wrapper.get('[data-test="adjustment-saved"]').text()).toContain('+$0.000001')
+  })
+
+  it('rejects notes longer than the server limit', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-amount').setValue('1')
+    await wrapper.get('#profit-adjustment-note').setValue('x'.repeat(501))
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    expect(createProfitAdjustment).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.profitAnalysis.invalidAdjustmentNote')
+  })
+
+  it('explains that entity-filtered reports exclude global adjustments, including balance billing type zero', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-test="adjustment-filtered"]').exists()).toBe(false)
+    await choose(wrapper, 1, 'admin.profitAnalysis.balance')
+    expect(wrapper.get('[data-test="adjustment-filtered"]').text()).toContain('admin.profitAnalysis.adjustmentFiltered')
+    await button(wrapper, 'admin.profitAnalysis.clearFilters').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="adjustment-filtered"]').exists()).toBe(false)
+  })
+
   it('waits for groups and sends the fractional default image price as a number', async () => {
     const groups = deferred<Array<{ id: number; name: string }>>()
     getGroups.mockReturnValueOnce(groups.promise)
