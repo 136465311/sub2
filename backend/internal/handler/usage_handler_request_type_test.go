@@ -177,6 +177,32 @@ func TestUserUsageListAdvancedFilters(t *testing.T) {
 	require.NotNil(t, repo.listFilters.EndTime)
 }
 
+func TestUserUsageListDateTimeRangeUsesSelectedSeconds(t *testing.T) {
+	repo := &userUsageRepoCapture{}
+	router := newUserUsageRequestTypeTestRouter(repo)
+	req := httptest.NewRequest(http.MethodGet, "/usage?start_date=2026-03-01T08:12:34&end_date=2026-03-01T09:10:11&timezone=Asia%2FShanghai", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, repo.listFilters.StartTime)
+	require.NotNil(t, repo.listFilters.EndTime)
+	require.Equal(t, "2026-03-01T08:12:34+08:00", repo.listFilters.StartTime.Format(time.RFC3339))
+	require.Equal(t, "2026-03-01T09:10:12+08:00", repo.listFilters.EndTime.Format(time.RFC3339))
+}
+
+func TestUserUsageListDateRangeKeepsInclusiveWholeDaySemantics(t *testing.T) {
+	repo := &userUsageRepoCapture{}
+	router := newUserUsageRequestTypeTestRouter(repo)
+	req := httptest.NewRequest(http.MethodGet, "/usage?start_date=2026-03-01&end_date=2026-03-02&timezone=UTC", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "2026-03-01T00:00:00Z", repo.listFilters.StartTime.Format(time.RFC3339))
+	require.Equal(t, "2026-03-03T00:00:00Z", repo.listFilters.EndTime.Format(time.RFC3339))
+}
+
 func TestUserUsageListInvalidBillingMode(t *testing.T) {
 	repo := &userUsageRepoCapture{}
 	router := newUserUsageRequestTypeTestRouter(repo)

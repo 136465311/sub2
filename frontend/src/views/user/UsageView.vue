@@ -15,6 +15,7 @@
               <DateRangePicker
                 v-model:start-date="startDate"
                 v-model:end-date="endDate"
+                :show-time="true"
                 @change="onDateRangeChange"
               />
             </div>
@@ -347,8 +348,8 @@ const getLast24HoursRangeDates = () => {
 }
 
 const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
-  const startTime = new Date(`${start}T00:00:00`).getTime()
-  const endTime = new Date(`${end}T00:00:00`).getTime()
+  const startTime = new Date(`${start.split('T')[0]}T00:00:00`).getTime()
+  const endTime = new Date(`${end.split('T')[0]}T00:00:00`).getTime()
   return Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24)) <= 1 ? 'hour' : 'day'
 }
 
@@ -725,7 +726,7 @@ const exportToCSV = async () => {
     const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `usage_${exportParams.start_date}_to_${exportParams.end_date}.csv`
+    link.download = `usage_${exportParams.start_date?.replace(/[T:]/g, '-')}_to_${exportParams.end_date?.replace(/[T:]/g, '-')}.csv`
     link.click()
     window.URL.revokeObjectURL(url)
     appStore.showSuccess(t('usage.exportSuccess'))

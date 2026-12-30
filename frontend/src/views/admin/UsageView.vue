@@ -11,6 +11,7 @@
               <DateRangePicker
                 v-model:start-date="startDate"
                 v-model:end-date="endDate"
+                :show-time="true"
                 @change="onDateRangeChange"
               />
             </div>
@@ -179,8 +180,8 @@
     :show="cleanupDialogVisible"
     :model-options="modelNameOptions"
     :filters="filters"
-    :start-date="startDate"
-    :end-date="endDate"
+    :start-date="cleanupStartDate"
+    :end-date="cleanupEndDate"
     @close="cleanupDialogVisible = false"
   />
   <!-- Balance history modal triggered from usage table user click -->
@@ -300,13 +301,15 @@ const getLast24HoursRangeDates = (): { start: string; end: string } => {
   }
 }
 const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
-  const startTime = new Date(`${start}T00:00:00`).getTime()
-  const endTime = new Date(`${end}T00:00:00`).getTime()
+  const startTime = new Date(`${start.split('T')[0]}T00:00:00`).getTime()
+  const endTime = new Date(`${end.split('T')[0]}T00:00:00`).getTime()
   const daysDiff = Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24))
   return daysDiff <= 1 ? 'hour' : 'day'
 }
 const defaultRange = getLast24HoursRangeDates()
 const startDate = ref(defaultRange.start); const endDate = ref(defaultRange.end)
+const cleanupStartDate = computed(() => startDate.value.split('T')[0])
+const cleanupEndDate = computed(() => endDate.value.split('T')[0])
 const filters = ref<AdminUsageQueryParams>({ user_id: undefined, model: undefined, group_id: undefined, request_type: undefined, native_compaction_v2: null, billing_type: null, start_date: startDate.value, end_date: endDate.value })
 const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0, totalIsLowerBound: false })
 const sortState = reactive({
@@ -651,7 +654,7 @@ const exportToExcel = async () => {
         new Blob([workbookBytes], {
           type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         }),
-        `usage_${filters.value.start_date}_to_${filters.value.end_date}.xlsx`
+        `usage_${(filters.value.start_date || startDate.value).replace(/[T:]/g, '-')}_to_${(filters.value.end_date || endDate.value).replace(/[T:]/g, '-')}.xlsx`
       )
       appStore.showSuccess(t('usage.exportSuccess'))
     }
@@ -845,8 +848,13 @@ const showErrorModal = ref(false)
 const selectedErrorId = ref<number | null>(null)
 
 // 注意：'YYYY-MM-DDT00:00:00' 无时区后缀，按本地时区解析后再转 UTC——与页面其它日期处理语义一致，刻意如此，勿改成 'T00:00:00Z'
-const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined =>
-  d ? new Date(d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString() : undefined
+const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined => {
+  if (!d) return undefined
+  const hasTime = d.includes('T')
+  const value = new Date(hasTime ? d : `${d}T${endOfDay ? '23:59:59.999' : '00:00:00'}`)
+  if (hasTime && endOfDay) value.setMilliseconds(value.getMilliseconds() + 999)
+  return value.toISOString()
+}
 
 const loadAdminErrors = async () => {
   const seq = ++errReqSeq

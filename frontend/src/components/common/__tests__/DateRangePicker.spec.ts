@@ -93,4 +93,55 @@ describe('DateRangePicker', () => {
       }
     ])
   })
+
+  it('supports second-precision custom ranges when time mode is enabled', async () => {
+    const wrapper = mount(DateRangePicker, {
+      props: {
+        startDate: '2026-12-30',
+        endDate: '2026-12-30',
+        showTime: true
+      },
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    })
+
+    await wrapper.find('.date-picker-trigger').trigger('click')
+    const inputs = wrapper.findAll('input[type="datetime-local"]')
+    expect(inputs).toHaveLength(2)
+    expect(inputs[0].attributes('step')).toBe('1')
+
+    await inputs[0].setValue('2026-12-30T08:12:34')
+    await inputs[1].setValue('2026-12-30T09:10:11')
+    await wrapper.find('.date-picker-apply').trigger('click')
+
+    expect(wrapper.emitted('change')?.[0]?.[0]).toEqual({
+      startDate: '2026-12-30T08:12:34',
+      endDate: '2026-12-30T09:10:11',
+      preset: null
+    })
+  })
+
+  it('prevents applying an empty or reversed time range', async () => {
+    const wrapper = mount(DateRangePicker, {
+      props: {
+        startDate: '2026-12-30',
+        endDate: '2026-12-30',
+        showTime: true
+      },
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    })
+
+    await wrapper.find('.date-picker-trigger').trigger('click')
+    const inputs = wrapper.findAll('input[type="datetime-local"]')
+    await inputs[0].setValue('2026-12-30T11:00:00')
+    await inputs[1].setValue('2026-12-30T10:00:00')
+    expect(wrapper.find('.date-picker-apply').attributes('disabled')).toBeDefined()
+  })
 })

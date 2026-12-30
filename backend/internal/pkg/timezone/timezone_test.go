@@ -63,6 +63,37 @@ func TestTimeNowAffected(t *testing.T) {
 	}
 }
 
+func TestParseDateOrDateTimeInUserLocation(t *testing.T) {
+	dateValue, datePrecision, err := ParseDateOrDateTimeInUserLocation("2026-12-30", "Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("parse date: %v", err)
+	}
+	if datePrecision != 0 || dateValue.Format("2006-01-02 15:04:05 -0700") != "2026-12-30 00:00:00 +0800" {
+		t.Fatalf("unexpected date result: %v (precision=%v)", dateValue, datePrecision)
+	}
+
+	for _, test := range []struct {
+		value     string
+		precision time.Duration
+		want      string
+	}{
+		{value: "2026-12-30T14:15", precision: time.Minute, want: "2026-12-30 14:15:00 +0800"},
+		{value: "2026-12-30T14:15:16", precision: time.Second, want: "2026-12-30 14:15:16 +0800"},
+	} {
+		parsed, precision, err := ParseDateOrDateTimeInUserLocation(test.value, "Asia/Shanghai")
+		if err != nil {
+			t.Fatalf("parse datetime %q: %v", test.value, err)
+		}
+		if precision != test.precision || parsed.Format("2006-01-02 15:04:05 -0700") != test.want {
+			t.Fatalf("unexpected datetime result for %q: %v (precision=%v)", test.value, parsed, precision)
+		}
+	}
+
+	if _, _, err := ParseDateOrDateTimeInUserLocation("2026-12-30 14:15:16", "Asia/Shanghai"); err == nil {
+		t.Fatal("expected malformed datetime to be rejected")
+	}
+}
+
 func TestToday(t *testing.T) {
 	if err := Init("Asia/Shanghai"); err != nil {
 		t.Fatalf("Init failed with Asia/Shanghai: %v", err)

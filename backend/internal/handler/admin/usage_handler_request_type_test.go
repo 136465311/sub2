@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
@@ -98,6 +99,32 @@ func TestAdminUsageListUsesRequestedModelForDisplayModelFilter(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "grok-imagine-video-1.5", repo.listFilters.Model)
 	require.Equal(t, usagestats.ModelSourceRequested, repo.listFilters.ModelFilterSource)
+}
+
+func TestAdminUsageListDateTimeRangeUsesSelectedSeconds(t *testing.T) {
+	repo := &adminUsageRepoCapture{}
+	router := newAdminUsageRequestTypeTestRouter(repo)
+	req := httptest.NewRequest(http.MethodGet, "/admin/usage?start_date=2026-03-01T08:12:34&end_date=2026-03-01T09:10:11&timezone=Asia%2FShanghai", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, repo.listFilters.StartTime)
+	require.NotNil(t, repo.listFilters.EndTime)
+	require.Equal(t, "2026-03-01T08:12:34+08:00", repo.listFilters.StartTime.Format(time.RFC3339))
+	require.Equal(t, "2026-03-01T09:10:12+08:00", repo.listFilters.EndTime.Format(time.RFC3339))
+}
+
+func TestAdminUsageListDateRangeKeepsInclusiveWholeDaySemantics(t *testing.T) {
+	repo := &adminUsageRepoCapture{}
+	router := newAdminUsageRequestTypeTestRouter(repo)
+	req := httptest.NewRequest(http.MethodGet, "/admin/usage?start_date=2026-03-01&end_date=2026-03-02&timezone=UTC", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "2026-03-01T00:00:00Z", repo.listFilters.StartTime.Format(time.RFC3339))
+	require.Equal(t, "2026-03-03T00:00:00Z", repo.listFilters.EndTime.Format(time.RFC3339))
 }
 
 func TestAdminUsageListInvalidRequestType(t *testing.T) {

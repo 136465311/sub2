@@ -141,6 +141,26 @@ func ParseInUserLocation(layout, value, userTZ string) (time.Time, error) {
 	return time.ParseInLocation(layout, value, loc)
 }
 
+// ParseDateOrDateTimeInUserLocation accepts a legacy YYYY-MM-DD date or a
+// local datetime (YYYY-MM-DDTHH:mm[:ss]) in the user's timezone. The returned
+// precision is zero for dates and the smallest supplied unit for datetimes.
+func ParseDateOrDateTimeInUserLocation(value, userTZ string) (time.Time, time.Duration, error) {
+	for _, candidate := range []struct {
+		layout    string
+		precision time.Duration
+	}{
+		{layout: "2006-01-02T15:04:05", precision: time.Second},
+		{layout: "2006-01-02T15:04", precision: time.Minute},
+		{layout: "2006-01-02", precision: 0},
+	} {
+		parsed, err := ParseInUserLocation(candidate.layout, value, userTZ)
+		if err == nil {
+			return parsed, candidate.precision, nil
+		}
+	}
+	return time.Time{}, 0, fmt.Errorf("invalid date or datetime %q", value)
+}
+
 // NowInUserLocation returns the current time in the user's timezone.
 // If userTZ is empty or invalid, falls back to the configured server timezone.
 func NowInUserLocation(userTZ string) time.Time {

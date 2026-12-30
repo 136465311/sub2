@@ -37,23 +37,34 @@
         <div class="date-picker-divider"></div>
 
         <!-- Custom date range inputs -->
-        <div class="date-picker-custom">
+        <div :class="['date-picker-custom', props.showTime && 'date-picker-custom-time']">
           <div class="date-picker-field">
             <label class="date-picker-label">{{ t('dates.startDate') }}</label>
             <input
+              v-if="!props.showTime"
               type="date"
               v-model="localStartDate"
               :max="localEndDate || tomorrow()"
               class="date-picker-input"
               @change="onDateChange"
             />
+            <input
+              v-else
+              type="datetime-local"
+              step="1"
+              :value="dateTimeInputValue(localStartDate, false)"
+              :max="dateTimeInputValue(localEndDate || tomorrow(), true)"
+              class="date-picker-input"
+              @input="onDateTimeInput('start', $event)"
+            />
           </div>
           <div class="date-picker-separator">
-            <Icon name="arrowRight" size="sm" class="text-gray-400" />
+            <Icon name="arrowRight" size="sm" :class="['text-gray-400', props.showTime && 'rotate-90']" />
           </div>
           <div class="date-picker-field">
             <label class="date-picker-label">{{ t('dates.endDate') }}</label>
             <input
+              v-if="!props.showTime"
               type="date"
               v-model="localEndDate"
               :min="localStartDate"
@@ -61,12 +72,22 @@
               class="date-picker-input"
               @change="onDateChange"
             />
+            <input
+              v-else
+              type="datetime-local"
+              step="1"
+              :value="dateTimeInputValue(localEndDate, true)"
+              :min="dateTimeInputValue(localStartDate, false)"
+              :max="dateTimeInputValue(tomorrow(), true)"
+              class="date-picker-input"
+              @input="onDateTimeInput('end', $event)"
+            />
           </div>
         </div>
 
         <!-- Apply button -->
         <div class="date-picker-actions">
-          <button @click="apply" class="date-picker-apply">
+          <button @click="apply" :disabled="!canApply" class="date-picker-apply disabled:cursor-not-allowed disabled:opacity-50">
             {{ t('dates.apply') }}
           </button>
         </div>
@@ -89,6 +110,7 @@ interface DatePreset {
 interface Props {
   startDate: string
   endDate: string
+  showTime?: boolean
 }
 
 interface Emits {
@@ -104,8 +126,8 @@ const { t, locale } = useI18n()
 
 const isOpen = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
-const localStartDate = ref(props.startDate)
-const localEndDate = ref(props.endDate)
+const localStartDate = ref(normalizePickerValue(props.startDate, false))
+const localEndDate = ref(normalizePickerValue(props.endDate, true))
 const activePreset = ref<string | null>('last24Hours')
 
 const today = () => formatDateToString(new Date())
@@ -219,18 +241,41 @@ const displayValue = computed(() => {
 
   if (localStartDate.value && localEndDate.value) {
     if (localStartDate.value === localEndDate.value) {
-      return formatDate(localStartDate.value)
+      return props.showTime ? formatDateTime(localStartDate.value) : formatDate(localStartDate.value)
     }
-    return `${formatDate(localStartDate.value)} - ${formatDate(localEndDate.value)}`
+    const format = props.showTime ? formatDateTime : formatDate
+    return `${format(localStartDate.value)} - ${format(localEndDate.value)}`
   }
 
   return t('dates.selectDateRange')
 })
 
+const canApply = computed(() => Boolean(
+  localStartDate.value && localEndDate.value && localStartDate.value <= localEndDate.value
+))
+
 const formatDate = (dateStr: string): string => {
   const date = new Date(dateStr + 'T00:00:00')
   const dateLocale = locale.value === 'zh' ? 'zh-CN' : 'en-US'
   return date.toLocaleDateString(dateLocale, { month: 'short', day: 'numeric' })
+}
+
+function normalizePickerValue(value: string, isEnd: boolean): string {
+  if (!props.showTime || !value || value.includes('T')) return value
+  return `${value}T${isEnd ? '23:59:59' : '00:00:00'}`
+}
+
+const dateTimeInputValue = (value: string, isEnd: boolean): string => {
+  if (!value) return ''
+  if (!props.showTime) return value
+  if (!value.includes('T')) return normalizePickerValue(value, isEnd)
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) ? `${value}:00` : value
+}
+
+const formatDateTime = (value: string): string => {
+  if (!value.includes('T')) return formatDate(value)
+  const [date, time = ''] = value.split('T')
+  return `${formatDate(date)} ${time}`
 }
 
 const isPresetActive = (preset: DatePreset): boolean => {
@@ -239,8 +284,8 @@ const isPresetActive = (preset: DatePreset): boolean => {
 
 const selectPreset = (preset: DatePreset) => {
   const range = preset.getRange()
-  localStartDate.value = range.start
-  localEndDate.value = range.end
+  localStartDate.value = normalizePickerValue(range.start, false)
+  localEndDate.value = normalizePickerValue(range.end, true)
   activePreset.value = preset.value
 }
 
@@ -249,11 +294,21 @@ const onDateChange = () => {
   activePreset.value = null
   for (const preset of presets) {
     const range = preset.getRange()
-    if (range.start === localStartDate.value && range.end === localEndDate.value) {
+    if (
+      normalizePickerValue(range.start, false) === localStartDate.value &&
+      normalizePickerValue(range.end, true) === localEndDate.value
+    ) {
       activePreset.value = preset.value
       break
     }
   }
+}
+
+const onDateTimeInput = (boundary: 'start' | 'end', event: Event) => {
+  const value = (event.target as HTMLInputElement).value.replace(/\.\d+$/, '')
+  if (boundary === 'start') localStartDate.value = value
+  else localEndDate.value = value
+  activePreset.value = null
 }
 
 const toggle = () => {
@@ -286,8 +341,8 @@ const handleEscape = (event: KeyboardEvent) => {
 // Restore the applied range after dismissal, including parent updates from Apply.
 watch(isOpen, (open) => {
   if (open) return
-  localStartDate.value = props.startDate
-  localEndDate.value = props.endDate
+  localStartDate.value = normalizePickerValue(props.startDate, false)
+  localEndDate.value = normalizePickerValue(props.endDate, true)
   onDateChange()
 }, { flush: 'post' })
 
@@ -295,7 +350,7 @@ watch(isOpen, (open) => {
 watch(
   () => props.startDate,
   (val) => {
-    localStartDate.value = val
+    localStartDate.value = normalizePickerValue(val, false)
     onDateChange()
   }
 )
@@ -303,7 +358,7 @@ watch(
 watch(
   () => props.endDate,
   (val) => {
-    localEndDate.value = val
+    localEndDate.value = normalizePickerValue(val, true)
     onDateChange()
   }
 )
@@ -384,6 +439,10 @@ onUnmounted(() => {
   @apply flex items-end gap-2 p-3;
 }
 
+.date-picker-custom-time {
+  @apply flex-col items-stretch;
+}
+
 .date-picker-field {
   @apply flex-1;
 }
@@ -393,6 +452,7 @@ onUnmounted(() => {
 }
 
 .date-picker-input {
+  @apply min-w-0;
   @apply w-full rounded-md px-2 py-1.5 text-sm;
   @apply bg-gray-50 dark:bg-dark-700;
   @apply border border-gray-200 dark:border-dark-600;
