@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { adminProfitAPI, type ProfitRecalculationScope } from '../profit'
 
-const { post } = vi.hoisted(() => ({ post: vi.fn() }))
-vi.mock('../../client', () => ({ apiClient: { post } }))
+const { post, get } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
+vi.mock('../../client', () => ({ apiClient: { post, get } }))
 
-beforeEach(() => post.mockReset())
+beforeEach(() => { post.mockReset(); get.mockReset() })
 describe('profit recalculation API', () => {
   it('sends the scoped preview request without converting multiplier precision', async () => {
     const input: ProfitRecalculationScope = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'Asia/Shanghai', user_id: 11, group_id: 31, multiplier: '0.123456' }
@@ -18,5 +18,20 @@ describe('profit recalculation API', () => {
     post.mockResolvedValue({ data: response })
     expect(await adminProfitAPI.confirmProfitRecalculation('preview-id')).toBe(response)
     expect(post).toHaveBeenCalledWith('/admin/usage/profit-recalculations/confirm', { preview_id: 'preview-id' })
+  })
+  it('queries paginated consumption details without mutating costs', async () => {
+    const filters = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', group_id: 31, page: 2, page_size: 20 }
+    const result = { items: [], total: 21, page: 2, page_size: 20 }
+    get.mockResolvedValue({ data: result })
+    expect(await adminProfitAPI.getProfitRecalculationDetails(filters)).toBe(result)
+    expect(get).toHaveBeenCalledWith('/admin/usage/profit-recalculations/details', { params: filters })
+    expect(post).not.toHaveBeenCalled()
+  })
+  it('sends only explicitly selected row ids and their separate multiplier strings', async () => {
+    const input: ProfitRecalculationScope = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', user_id: 11, group_id: 31, items: [{ usage_log_id: 1, multiplier: '0.500000' }, { usage_log_id: 2, multiplier: '0.800000' }] }
+    post.mockResolvedValue({ data: { id: 'row-preview' } })
+    await adminProfitAPI.previewProfitRecalculation(input)
+    expect(post).toHaveBeenCalledWith('/admin/usage/profit-recalculations/preview', input)
+    expect(post.mock.calls[0]![1]).not.toHaveProperty('multiplier')
   })
 })

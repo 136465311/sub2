@@ -47,6 +47,58 @@ func TestProfitRecalculationSummaryAndFingerprint(t *testing.T) {
 	require.NotEqual(t, hash, changed)
 }
 
+func TestProfitRecalculationRowMultipliersAreIndependent(t *testing.T) {
+	input := recalculationTestInput()
+	input.Scope.Multiplier = ""
+	input.Scope.Items = []usagestats.ProfitRecalculationRate{{UsageLogID: 1, Multiplier: "0.5"}, {UsageLogID: 2, Multiplier: "0.8"}}
+	items := recalculationTestItems()
+	got, _, err := summarizeProfitRecalculation(input, items)
+	require.NoError(t, err)
+	require.Equal(t, 680.0, got.NewCost)
+	require.Equal(t, 320.0, got.NewProfit)
+	require.Equal(t, "200.000000", items[0].NewCost)
+	require.Equal(t, "480.000000", items[1].NewCost)
+	input.Scope.Items = input.Scope.Items[:1]
+	_, _, err = summarizeProfitRecalculation(input, items)
+	require.Equal(t, 409, infraerrors.Code(err))
+}
+
+func TestProfitRecalculationSelectedIDsRejectInvalidSelections(t *testing.T) {
+	for _, selected := range [][]usagestats.ProfitRecalculationRate{
+		{}, {{UsageLogID: 0, Multiplier: "0.5"}}, {{UsageLogID: 9007199254740992, Multiplier: "0.5"}},
+		{{UsageLogID: 1, Multiplier: "0.5"}, {UsageLogID: 1, Multiplier: "0.8"}},
+	} {
+		_, err := selectedProfitRecalculationIDs(usagestats.ProfitRecalculationScope{Items: selected})
+		require.Equal(t, 400, infraerrors.Code(err))
+	}
+	_, err := selectedProfitRecalculationIDs(usagestats.ProfitRecalculationScope{Multiplier: "0.5", Items: []usagestats.ProfitRecalculationRate{{UsageLogID: 1, Multiplier: "0.6"}}})
+	require.Equal(t, 400, infraerrors.Code(err))
+}
+
+func TestProfitRecalculationEachRateRejectsInvalidMultiplier(t *testing.T) {
+	for _, rate := range []string{"", ".5", "1.", "1e2", "-1", "NaN", "0.0000001", "1000001"} {
+		input := recalculationTestInput()
+		input.Scope.Multiplier = ""
+		input.Scope.Items = []usagestats.ProfitRecalculationRate{{UsageLogID: 1, Multiplier: rate}}
+		_, _, err := summarizeProfitRecalculation(input, recalculationTestItems()[:1])
+		require.Equal(t, 400, infraerrors.Code(err), rate)
+	}
+}
+
+func TestProfitRecalculationSelectedRowsMustStillMatchScope(t *testing.T) {
+	db, mock := newSQLMock(t)
+	input := recalculationTestInput()
+	input.Scope.Multiplier = ""
+	input.Scope.Items = []usagestats.ProfitRecalculationRate{{UsageLogID: 1, Multiplier: "0.5"}, {UsageLogID: 2, Multiplier: "0.8"}}
+	mock.ExpectQuery(`(?s)ul.user_id = \$3 AND ul.group_id = \$4 AND ul.id = ANY\(\$5::bigint\[\]\)`).
+		WithArgs(input.StartTime, input.EndTime, int64(11), int64(31), "{1,2}").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user", "group", "created", "revenue", "cost", "known", "override", "batch"}).
+			AddRow(1, 11, 31, input.StartTime.Add(time.Hour), "400", "140", true, nil, nil))
+	_, err := (&usageLogRepository{sql: db}).PreviewProfitRecalculation(context.Background(), input)
+	require.Equal(t, 409, infraerrors.Code(err))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestProfitRecalculationSummaryUnknownCostsAndSixDecimals(t *testing.T) {
 	input := recalculationTestInput()
 	input.Scope.Multiplier = "0.5"

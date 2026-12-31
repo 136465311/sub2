@@ -1,11 +1,70 @@
 package admin
 
 import (
+	"strconv"
+	"strings"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/gin-gonic/gin"
 )
+
+// ListProfitRecalculationDetails exposes read-only, paged accounting detail.
+// Multipliers are edited per returned record and submitted to preview later.
+func (h *UsageHandler) ListProfitRecalculationDetails(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "Administrator identity required")
+		return
+	}
+	queryInt := func(key string, fallback int64, maximum int64) (int64, bool) {
+		values, provided := c.Request.URL.Query()[key]
+		if !provided {
+			return fallback, true
+		}
+		if len(values) != 1 {
+			return 0, false
+		}
+		text := values[0]
+		// Do not accept signs, decimals, or an empty explicitly supplied ID.
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return 0, false
+		}
+		for _, char := range text {
+			if char < '0' || char > '9' {
+				return 0, false
+			}
+		}
+		value, err := strconv.ParseInt(text, 10, 64)
+		return value, err == nil && value >= 0 && value <= maximum
+	}
+	userID, validUser := queryInt("user_id", 0, 9007199254740991)
+	groupID, validGroup := queryInt("group_id", 0, 9007199254740991)
+	page, validPage := queryInt("page", 1, 1000000)
+	pageSize, validPageSize := queryInt("page_size", 20, 100)
+	if !validUser || !validGroup || !validPage || !validPageSize || page < 1 || pageSize < 1 {
+		response.BadRequest(c, "Invalid user_id, group_id, page or page_size")
+		return
+	}
+	if c.Query("multiplier") != "" || c.Query("items") != "" {
+		response.BadRequest(c, "Detail queries do not accept multipliers or write selections")
+		return
+	}
+	items, err := h.usageService.ListProfitRecalculationDetails(c.Request.Context(), usagestats.ProfitRecalculationInput{
+		Scope: usagestats.ProfitRecalculationScope{
+			StartDate: c.Query("start_date"), EndDate: c.Query("end_date"), Timezone: c.Query("timezone"),
+			UserID: userID, GroupID: groupID,
+		},
+		CreatedBy: subject.UserID,
+	}, int(page), int(pageSize))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, items)
+}
 
 // PreviewProfitRecalculation freezes an exact admin-scoped preview. It does not
 // apply any cost change; the separate confirmation endpoint performs the write.

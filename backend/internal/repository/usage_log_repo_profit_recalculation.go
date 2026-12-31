@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -18,6 +19,9 @@ import (
 )
 
 const profitRecalculationLimit = 50000
+const profitRecalculationSelectedLimit = 1000
+
+var profitRecalculationRatePattern = regexp.MustCompile(`^\d+(?:\.\d{1,6})?$`)
 
 type profitRecalculationItem struct {
 	ID              int64
@@ -45,6 +49,14 @@ func loadProfitRecalculationItems(ctx context.Context, q sqlExecutor, input usag
 	if input.Scope.GroupID > 0 {
 		conditions = append(conditions, fmt.Sprintf("ul.group_id = $%d", len(args)+1))
 		args = append(args, input.Scope.GroupID)
+	}
+	if len(input.Scope.Items) > 0 {
+		ids, err := selectedProfitRecalculationIDs(input.Scope)
+		if err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, fmt.Sprintf("ul.id = ANY($%d::bigint[])", len(args)+1))
+		args = append(args, pq.Array(ids))
 	}
 	query := `SELECT ul.id, ul.user_id, ul.group_id, ul.created_at, ul.actual_cost::text,
 		(CASE WHEN pc.cost IS NOT NULL THEN pc.cost
@@ -76,19 +88,66 @@ func loadProfitRecalculationItems(ctx context.Context, q sqlExecutor, input usag
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if len(input.Scope.Items) > 0 && len(items) != len(input.Scope.Items) {
+		return nil, profitRecalculationConflict("Some selected usage details no longer match this scope; reload the list before previewing")
+	}
 	return items, nil
 }
 
+func selectedProfitRecalculationIDs(scope usagestats.ProfitRecalculationScope) ([]int64, error) {
+	if (scope.Items != nil && len(scope.Items) == 0) || len(scope.Items) > profitRecalculationSelectedLimit || (len(scope.Items) > 0 && scope.Multiplier != "") {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_ITEMS", "Select at most 1000 usage details and use a separate multiplier for each selected detail")
+	}
+	ids := make([]int64, 0, len(scope.Items))
+	seen := make(map[int64]bool, len(scope.Items))
+	for _, item := range scope.Items {
+		if item.UsageLogID <= 0 || item.UsageLogID > 9007199254740991 || seen[item.UsageLogID] {
+			return nil, infraerrors.BadRequest("INVALID_PROFIT_ITEMS", "Selected usage detail IDs must be positive and unique")
+		}
+		seen[item.UsageLogID] = true
+		ids = append(ids, item.UsageLogID)
+	}
+	return ids, nil
+}
+
 func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, items []profitRecalculationItem) (*usagestats.ProfitRecalculationPreview, string, error) {
-	rate, err := decimal.NewFromString(input.Scope.Multiplier)
-	if err != nil || rate.IsNegative() || rate.GreaterThan(decimal.NewFromInt(1000000)) || !rate.Equal(rate.Round(6)) {
-		return nil, "", infraerrors.BadRequest("INVALID_PROFIT_MULTIPLIER", "Invalid cost multiplier")
+	selected := make(map[int64]decimal.Decimal, len(input.Scope.Items))
+	if len(input.Scope.Items) > 0 {
+		if _, err := selectedProfitRecalculationIDs(input.Scope); err != nil {
+			return nil, "", err
+		}
+		if len(input.Scope.Items) != len(items) {
+			return nil, "", profitRecalculationConflict("Selected usage details changed; reload the list")
+		}
+		for _, item := range input.Scope.Items {
+			rate, err := parseProfitRecalculationRate(item.Multiplier)
+			if err != nil {
+				return nil, "", err
+			}
+			selected[item.UsageLogID] = rate
+		}
+	}
+	var uniform decimal.Decimal
+	if len(selected) == 0 {
+		var err error
+		uniform, err = parseProfitRecalculationRate(input.Scope.Multiplier)
+		if err != nil {
+			return nil, "", err
+		}
 	}
 	result := &usagestats.ProfitRecalculationPreview{Scope: input.Scope, MatchedRecords: int64(len(items))}
 	revenue, oldCost, oldCoveredRevenue, newCost := decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
 	limit := decimal.NewFromInt(1000000000)
 	for i := range items {
 		item := &items[i]
+		rate := uniform
+		if len(selected) > 0 {
+			var exists bool
+			rate, exists = selected[item.ID]
+			if !exists {
+				return nil, "", profitRecalculationConflict("Selected usage details changed; reload the list")
+			}
+		}
 		amount, err := decimal.NewFromString(item.Revenue)
 		if err != nil || amount.IsNegative() || amount.GreaterThan(limit) {
 			return nil, "", infraerrors.BadRequest("INVALID_PROFIT_AMOUNT", "Usage contains an invalid consumption amount")
@@ -133,9 +192,26 @@ func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, ite
 	return result, hex.EncodeToString(hash[:]), nil
 }
 
+func parseProfitRecalculationRate(raw string) (decimal.Decimal, error) {
+	// Bound the decimal representation before parsing to avoid huge exponents.
+	if len(raw) == 0 || len(raw) > 20 || !profitRecalculationRatePattern.MatchString(raw) {
+		return decimal.Zero, infraerrors.BadRequest("INVALID_PROFIT_MULTIPLIER", "Invalid cost multiplier")
+	}
+	rate, err := decimal.NewFromString(raw)
+	if err != nil || rate.IsNegative() || rate.GreaterThan(decimal.NewFromInt(1000000)) || rate.Exponent() < -6 || !rate.Equal(rate.Round(6)) {
+		return decimal.Zero, infraerrors.BadRequest("INVALID_PROFIT_MULTIPLIER", "Invalid cost multiplier")
+	}
+	return rate, nil
+}
+
 func (r *usageLogRepository) PreviewProfitRecalculation(ctx context.Context, input usagestats.ProfitRecalculationInput) (*usagestats.ProfitRecalculationPreview, error) {
 	if input.CreatedBy <= 0 || (input.Scope.UserID <= 0 && input.Scope.GroupID <= 0) || !input.StartTime.Before(input.EndTime) {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "A bounded interval and a specific user or group are required")
+	}
+	if input.Scope.Items != nil {
+		if _, err := selectedProfitRecalculationIDs(input.Scope); err != nil {
+			return nil, err
+		}
 	}
 	items, err := loadProfitRecalculationItems(ctx, r.sql, input, false)
 	if err != nil {

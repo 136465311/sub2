@@ -19,17 +19,86 @@ type profitRecalculationRepository interface {
 	ConfirmProfitRecalculation(context.Context, string, int64) (*usagestats.ProfitRecalculationPreview, error)
 }
 
+type profitRecalculationDetailsRepository interface {
+	ListProfitRecalculationDetails(context.Context, usagestats.ProfitRecalculationInput, int, int) (*usagestats.ProfitRecalculationDetails, error)
+}
+
 var profitRecalculationMultiplierPattern = regexp.MustCompile(`^\d+(?:\.\d{1,6})?$`)
 
 // PreviewProfitRecalculation validates the exact scope and requests a persisted,
 // expiring preview. The repository must not update accounting costs here.
 func (s *UsageService) PreviewProfitRecalculation(ctx context.Context, input usagestats.ProfitRecalculationInput) (*usagestats.ProfitRecalculationPreview, error) {
+	input, err := normalizeProfitRecalculationScope(input)
+	if err != nil {
+		return nil, err
+	}
+	scope := &input.Scope
+	// An explicit list denotes individual usage records, not a scope-wide rule.
+	// Do not silently fall back to a global multiplier for an empty selection.
+	if scope.Items != nil {
+		if len(scope.Items) == 0 || len(scope.Items) > 1000 || strings.TrimSpace(scope.Multiplier) != "" {
+			return nil, infraerrors.BadRequest("INVALID_PROFIT_ITEMS", "Select 1 to 1000 usage records with individual multipliers; do not also supply a scope multiplier")
+		}
+		scope.Items = append([]usagestats.ProfitRecalculationRate(nil), scope.Items...)
+		seen := make(map[int64]struct{}, len(scope.Items))
+		for i := range scope.Items {
+			item := &scope.Items[i]
+			if item.UsageLogID <= 0 || item.UsageLogID > 9007199254740991 {
+				return nil, infraerrors.BadRequest("INVALID_PROFIT_ITEMS", "Usage record IDs must be positive safe integers")
+			}
+			if _, exists := seen[item.UsageLogID]; exists {
+				return nil, infraerrors.BadRequest("INVALID_PROFIT_ITEMS", "Usage record IDs must not repeat")
+			}
+			seen[item.UsageLogID] = struct{}{}
+			item.Multiplier, err = normalizeProfitRecalculationMultiplier(item.Multiplier)
+			if err != nil {
+				return nil, err
+			}
+		}
+		scope.Multiplier = ""
+	} else {
+		// Compatibility for already-issued scope-multiplier clients. The new
+		// details editor sends only items and never uses this path.
+		scope.Multiplier, err = normalizeProfitRecalculationMultiplier(scope.Multiplier)
+		if err != nil {
+			return nil, err
+		}
+	}
+	repo, ok := s.usageRepo.(profitRecalculationRepository)
+	if !ok {
+		return nil, fmt.Errorf("usage repository does not support profit recalculation")
+	}
+	return repo.PreviewProfitRecalculation(ctx, input)
+}
+
+// ListProfitRecalculationDetails reads paged usage records without creating a
+// preview or modifying cost accounting. Dates and entity intersection are the
+// same as for the separately confirmed write operation.
+func (s *UsageService) ListProfitRecalculationDetails(ctx context.Context, input usagestats.ProfitRecalculationInput, page, pageSize int) (*usagestats.ProfitRecalculationDetails, error) {
+	if page < 1 || page > 1000000 || pageSize < 1 || pageSize > 100 {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_PAGINATION", "Use page 1 to 1000000 and page_size 1 to 100")
+	}
+	input, err := normalizeProfitRecalculationScope(input)
+	if err != nil {
+		return nil, err
+	}
+	if input.Scope.Items != nil || strings.TrimSpace(input.Scope.Multiplier) != "" {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "Detail queries do not accept cost multipliers or selected write items")
+	}
+	repo, ok := s.usageRepo.(profitRecalculationDetailsRepository)
+	if !ok {
+		return nil, fmt.Errorf("usage repository does not support profit detail queries")
+	}
+	return repo.ListProfitRecalculationDetails(ctx, input, page, pageSize)
+}
+
+func normalizeProfitRecalculationScope(input usagestats.ProfitRecalculationInput) (usagestats.ProfitRecalculationInput, error) {
 	if input.CreatedBy <= 0 {
-		return nil, infraerrors.Unauthorized("UNAUTHORIZED", "Administrator identity required")
+		return input, infraerrors.Unauthorized("UNAUTHORIZED", "Administrator identity required")
 	}
 	scope := &input.Scope
 	if scope.UserID < 0 || scope.GroupID < 0 || (scope.UserID == 0 && scope.GroupID == 0) {
-		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "Select a user or group; unrestricted recalculation is not allowed")
+		return input, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "Select a user or group; unrestricted recalculation is not allowed")
 	}
 	scope.StartDate = strings.TrimSpace(scope.StartDate)
 	scope.EndDate = strings.TrimSpace(scope.EndDate)
@@ -39,7 +108,7 @@ func (s *UsageService) PreviewProfitRecalculation(ctx context.Context, input usa
 	}
 	location, err := time.LoadLocation(scope.Timezone)
 	if err != nil {
-		return nil, infraerrors.BadRequest("INVALID_PROFIT_TIMEZONE", "Invalid timezone")
+		return input, infraerrors.BadRequest("INVALID_PROFIT_TIMEZONE", "Invalid timezone")
 	}
 	// UTC date arithmetic counts calendar days, unaffected by DST transitions.
 	firstDay, startErr := time.Parse("2006-01-02", scope.StartDate)
@@ -47,29 +116,28 @@ func (s *UsageService) PreviewProfitRecalculation(ctx context.Context, input usa
 	if startErr != nil || endErr != nil || firstDay.Year() < 1 || lastDay.Year() < 1 ||
 		firstDay.Format("2006-01-02") != scope.StartDate || lastDay.Format("2006-01-02") != scope.EndDate || lastDay.Before(firstDay) ||
 		lastDay.Sub(firstDay) >= 366*24*time.Hour {
-		return nil, infraerrors.BadRequest("INVALID_PROFIT_DATE_RANGE", "Use an inclusive YYYY-MM-DD range of at most 366 calendar days")
+		return input, infraerrors.BadRequest("INVALID_PROFIT_DATE_RANGE", "Use an inclusive YYYY-MM-DD range of at most 366 calendar days")
 	}
 	input.StartTime = time.Date(firstDay.Year(), firstDay.Month(), firstDay.Day(), 0, 0, 0, 0, location)
 	input.EndTime = time.Date(lastDay.Year(), lastDay.Month(), lastDay.Day()+1, 0, 0, 0, 0, location)
 	// Some timezone changes skip a calendar date entirely; never silently widen a scope.
 	if input.StartTime.Format("2006-01-02") != scope.StartDate ||
 		input.EndTime.AddDate(0, 0, -1).Format("2006-01-02") != scope.EndDate || !input.EndTime.After(input.StartTime) {
-		return nil, infraerrors.BadRequest("INVALID_PROFIT_DATE_RANGE", "The selected calendar dates are not valid in this timezone")
+		return input, infraerrors.BadRequest("INVALID_PROFIT_DATE_RANGE", "The selected calendar dates are not valid in this timezone")
 	}
-	scope.Multiplier = strings.TrimSpace(scope.Multiplier)
-	if len(scope.Multiplier) > 20 || !profitRecalculationMultiplierPattern.MatchString(scope.Multiplier) {
-		return nil, infraerrors.BadRequest("INVALID_PROFIT_MULTIPLIER", "Use a nonnegative multiplier up to 1000000 with at most 6 decimal places")
+	return input, nil
+}
+
+func normalizeProfitRecalculationMultiplier(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if len(value) > 20 || !profitRecalculationMultiplierPattern.MatchString(value) {
+		return "", infraerrors.BadRequest("INVALID_PROFIT_MULTIPLIER", "Use a nonnegative multiplier up to 1000000 with at most 6 decimal places")
 	}
-	multiplier, err := decimal.NewFromString(scope.Multiplier)
+	multiplier, err := decimal.NewFromString(value)
 	if err != nil || multiplier.IsNegative() || multiplier.GreaterThan(decimal.NewFromInt(1000000)) {
-		return nil, infraerrors.BadRequest("INVALID_PROFIT_MULTIPLIER", "Use a nonnegative multiplier up to 1000000 with at most 6 decimal places")
+		return "", infraerrors.BadRequest("INVALID_PROFIT_MULTIPLIER", "Use a nonnegative multiplier up to 1000000 with at most 6 decimal places")
 	}
-	scope.Multiplier = multiplier.StringFixed(6)
-	repo, ok := s.usageRepo.(profitRecalculationRepository)
-	if !ok {
-		return nil, fmt.Errorf("usage repository does not support profit recalculation")
-	}
-	return repo.PreviewProfitRecalculation(ctx, input)
+	return multiplier.StringFixed(6), nil
 }
 
 // ConfirmProfitRecalculation accepts only a server-issued preview ID. Amounts,

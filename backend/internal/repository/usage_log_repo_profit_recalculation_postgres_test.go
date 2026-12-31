@@ -202,3 +202,119 @@ func TestProfitRecalculationPostgresOverlappingBatchesAndAtomicFailure(t *testin
 	require.False(t, confirmed)
 	t.Logf("ATOMIC_FAILURE preserved_cost=%.6f failed_batch_audit_rows=%d confirmed=%v", cost, auditCount, confirmed)
 }
+
+func TestProfitRecalculationPostgresDetailsAndIndependentRowRates(t *testing.T) {
+	db := newProfitRecalculationPostgresFixture(t)
+	repo := &usageLogRepository{sql: db, db: db}
+	ctx := context.Background()
+	input := recalculationTestInput()
+	input.Scope.Multiplier = ""
+	details, err := repo.ListProfitRecalculationDetails(ctx, input, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), details.Total)
+	require.Equal(t, 1, details.Page)
+	require.Equal(t, 1, details.PageSize)
+	require.Len(t, details.Items, 1)
+	require.Equal(t, int64(2), details.Items[0].UsageLogID)
+	require.Equal(t, "a@example.test", details.Items[0].UserEmail)
+	require.Equal(t, int64(31), *details.Items[0].GroupID)
+	require.Equal(t, 600.0, details.Items[0].Revenue)
+	require.Equal(t, 210.0, details.Items[0].Cost)
+	require.Equal(t, 390.0, details.Items[0].Profit)
+	require.True(t, details.Items[0].CostKnown)
+	second, err := repo.ListProfitRecalculationDetails(ctx, input, 2, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), second.Items[0].UsageLogID)
+	empty, err := repo.ListProfitRecalculationDetails(ctx, input, 3, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), empty.Total)
+	require.Empty(t, empty.Items)
+	var count int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profit_recalculations`).Scan(&count))
+	require.Zero(t, count, "listing must not create a preview")
+	input.Scope.Items = []usagestats.ProfitRecalculationRate{{UsageLogID: 1, Multiplier: "0.5"}, {UsageLogID: 2, Multiplier: "0.8"}}
+	preview, err := repo.PreviewProfitRecalculation(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, 680.0, preview.NewCost)
+	require.Equal(t, 320.0, preview.NewProfit)
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM usage_profit_costs`).Scan(&count))
+	require.Zero(t, count)
+	_, err = repo.ConfirmProfitRecalculation(ctx, preview.ID, 11)
+	require.NoError(t, err)
+	listed, err := (&usageLogRepository{sql: db, db: db}).ListProfitRecalculationDetails(ctx, recalculationTestInput(), 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, 480.0, listed.Items[0].Cost)
+	require.Equal(t, 200.0, listed.Items[1].Cost)
+	_, err = repo.ConfirmProfitRecalculation(ctx, preview.ID, 11)
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profit_recalculation_items`).Scan(&count))
+	require.Equal(t, 2, count)
+	t.Logf("ROW_RATES records=%d row1_cost=200 row2_cost=480 total_cost=%.6f total_profit=%.6f preview_writes=0 audit_rows=%d", preview.MatchedRecords, preview.NewCost, preview.NewProfit, count)
+}
+
+func TestProfitRecalculationPostgresOnlySelectedDetailChanges(t *testing.T) {
+	db := newProfitRecalculationPostgresFixture(t)
+	repo := &usageLogRepository{sql: db, db: db}
+	ctx := context.Background()
+	input := recalculationTestInput()
+	input.Scope.Multiplier = ""
+	input.Scope.Items = []usagestats.ProfitRecalculationRate{{UsageLogID: 1, Multiplier: "0.5"}}
+	preview, err := repo.PreviewProfitRecalculation(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), preview.MatchedRecords)
+	require.Equal(t, 400.0, preview.Revenue)
+	// New unselected paid usage in the same filter must not broaden a row edit.
+	_, err = db.Exec(`INSERT INTO usage_logs(id,user_id,account_id,group_id,model,actual_cost,total_cost,created_at) VALUES (9,11,21,31,'new',50,10,'2026-12-01T05:00:00Z')`)
+	require.NoError(t, err)
+	_, err = repo.ConfirmProfitRecalculation(ctx, preview.ID, 11)
+	require.NoError(t, err)
+	var selectedCost float64
+	var unrelated int
+	require.NoError(t, db.QueryRow(`SELECT cost FROM usage_profit_costs WHERE usage_log_id=1`).Scan(&selectedCost))
+	require.Equal(t, 200.0, selectedCost)
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM usage_profit_costs WHERE usage_log_id IN (2,3,4,5,9)`).Scan(&unrelated))
+	require.Zero(t, unrelated)
+	filters := usagestats.ProfitAnalysisFilters{StartTime: input.StartTime, EndTime: input.EndTime, Timezone: "UTC", UserID: 11, GroupID: 31}
+	report, err := repo.GetProfitAnalysis(ctx, filters)
+	require.NoError(t, err)
+	require.Equal(t, 1050.0, report.Summary.Revenue)
+	require.Equal(t, 420.0, report.Summary.EstimatedCost)
+	require.Equal(t, 630.0, report.Summary.Profit)
+	t.Logf("SINGLE_DETAIL id=1 cost=%.6f unselected_writes=%d aggregate_cost=%.6f", selectedCost, unrelated, report.Summary.EstimatedCost)
+}
+
+func TestProfitRecalculationPostgresRejectsMissingOrOutOfScopeSelection(t *testing.T) {
+	for _, id := range []int64{3, 4, 5, 9999} {
+		t.Run(fmt.Sprint(id), func(t *testing.T) {
+			db := newProfitRecalculationPostgresFixture(t)
+			input := recalculationTestInput()
+			input.Scope.Multiplier = ""
+			input.Scope.Items = []usagestats.ProfitRecalculationRate{{UsageLogID: id, Multiplier: "0.5"}}
+			_, err := (&usageLogRepository{sql: db, db: db}).PreviewProfitRecalculation(context.Background(), input)
+			require.Equal(t, 409, infraerrors.Code(err))
+			var previews, costs int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profit_recalculations`).Scan(&previews))
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM usage_profit_costs`).Scan(&costs))
+			require.Zero(t, previews)
+			require.Zero(t, costs)
+		})
+	}
+}
+
+func TestProfitRecalculationPostgresSelectedDetailStillRequiresFreshPreview(t *testing.T) {
+	db := newProfitRecalculationPostgresFixture(t)
+	repo := &usageLogRepository{sql: db, db: db}
+	ctx := context.Background()
+	input := recalculationTestInput()
+	input.Scope.Multiplier = ""
+	input.Scope.Items = []usagestats.ProfitRecalculationRate{{UsageLogID: 1, Multiplier: "0.5"}}
+	preview, err := repo.PreviewProfitRecalculation(ctx, input)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE usage_logs SET actual_cost=401 WHERE id=1`)
+	require.NoError(t, err)
+	_, err = repo.ConfirmProfitRecalculation(ctx, preview.ID, 11)
+	require.Equal(t, 409, infraerrors.Code(err))
+	var count int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM usage_profit_costs`).Scan(&count))
+	require.Zero(t, count)
+}

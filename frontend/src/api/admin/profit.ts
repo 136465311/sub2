@@ -83,7 +83,41 @@ export interface ProfitRecalculationScope {
   timezone: string
   user_id?: number
   group_id?: number
+  multiplier?: string
+  items?: ProfitRecalculationRate[]
+}
+
+export interface ProfitRecalculationRate {
+  usage_log_id: number
   multiplier: string
+}
+
+export interface ProfitRecalculationDetail {
+  usage_log_id: number
+  created_at: string
+  user_id: number
+  user_email: string
+  group_id: number | null
+  group_name: string
+  model: string
+  revenue: number
+  cost: number
+  profit: number
+  cost_known: boolean
+}
+
+export interface ProfitRecalculationDetails {
+  items: ProfitRecalculationDetail[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export type ProfitRecalculationDetailsFilters = Omit<ProfitRecalculationScope, 'multiplier' | 'items'> & { page?: number; page_size?: number }
+
+export async function getProfitRecalculationDetails(filters: ProfitRecalculationDetailsFilters): Promise<ProfitRecalculationDetails> {
+  const { data } = await apiClient.get<ProfitRecalculationDetails>('/admin/usage/profit-recalculations/details', { params: filters })
+  return data
 }
 
 export interface ProfitRecalculationPreview {
@@ -132,6 +166,7 @@ export async function createProfitAdjustment(input: ProfitAdjustmentInput): Prom
 export const adminProfitAPI = {
   getProfitAnalysis,
   createProfitAdjustment,
+  getProfitRecalculationDetails,
   previewProfitRecalculation,
   confirmProfitRecalculation
 }

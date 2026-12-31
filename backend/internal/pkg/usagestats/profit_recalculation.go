@@ -5,12 +5,40 @@ import "time"
 // ProfitRecalculationScope is an intersection: a date interval and at least one
 // specific usage owner or group. Multiplier is applied to actual consumption.
 type ProfitRecalculationScope struct {
-	StartDate  string `json:"start_date"`
-	EndDate    string `json:"end_date"`
-	Timezone   string `json:"timezone"`
-	UserID     int64  `json:"user_id"`
-	GroupID    int64  `json:"group_id"`
+	StartDate  string                    `json:"start_date"`
+	EndDate    string                    `json:"end_date"`
+	Timezone   string                    `json:"timezone"`
+	UserID     int64                     `json:"user_id"`
+	GroupID    int64                     `json:"group_id"`
+	Multiplier string                    `json:"multiplier,omitempty"`
+	Items      []ProfitRecalculationRate `json:"items,omitempty"`
+}
+
+// ProfitRecalculationRate changes exactly one usage detail, not every row in a scope.
+type ProfitRecalculationRate struct {
+	UsageLogID int64  `json:"usage_log_id"`
 	Multiplier string `json:"multiplier"`
+}
+
+type ProfitRecalculationDetail struct {
+	UsageLogID int64     `json:"usage_log_id"`
+	CreatedAt  time.Time `json:"created_at"`
+	UserID     int64     `json:"user_id"`
+	UserEmail  string    `json:"user_email"`
+	GroupID    *int64    `json:"group_id"`
+	GroupName  string    `json:"group_name"`
+	Model      string    `json:"model"`
+	Revenue    float64   `json:"revenue"`
+	Cost       float64   `json:"cost"`
+	Profit     float64   `json:"profit"`
+	CostKnown  bool      `json:"cost_known"`
+}
+
+type ProfitRecalculationDetails struct {
+	Items    []ProfitRecalculationDetail `json:"items"`
+	Total    int64                       `json:"total"`
+	Page     int                         `json:"page"`
+	PageSize int                         `json:"page_size"`
 }
 
 type ProfitRecalculationInput struct {
