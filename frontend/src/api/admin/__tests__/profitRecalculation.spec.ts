@@ -34,4 +34,20 @@ describe('profit recalculation API', () => {
     expect(post).toHaveBeenCalledWith('/admin/usage/profit-recalculations/preview', input)
     expect(post.mock.calls[0]![1]).not.toHaveProperty('multiplier')
   })
+  it('queries server-aggregated customer/group totals instead of request pages', async () => {
+    const filters = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', user_id: 11, page: 1, page_size: 20 }
+    const result = { items: [], total: 1, page: 1, page_size: 20 }
+    get.mockResolvedValue({ data: result })
+    expect(await adminProfitAPI.getProfitRecalculationGroups(filters)).toBe(result)
+    expect(get).toHaveBeenCalledWith('/admin/usage/profit-recalculations/groups', { params: filters })
+    expect(post).not.toHaveBeenCalled()
+  })
+  it('preserves independent customer/group multipliers including an ungrouped total', async () => {
+    const input: ProfitRecalculationScope = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', user_id: 11, group_rates: [{ user_id: 11, group_id: 31, multiplier: '0.123456' }, { user_id: 11, group_id: null, multiplier: '0.600000' }] }
+    post.mockResolvedValue({ data: { id: 'group-preview' } })
+    await adminProfitAPI.previewProfitRecalculation(input)
+    expect(post).toHaveBeenCalledWith('/admin/usage/profit-recalculations/preview', input)
+    expect(post.mock.calls[0]![1]).not.toHaveProperty('items')
+    expect(post.mock.calls[0]![1]).not.toHaveProperty('multiplier')
+  })
 })

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -58,6 +59,21 @@ func loadProfitRecalculationItems(ctx context.Context, q sqlExecutor, input usag
 		conditions = append(conditions, fmt.Sprintf("ul.id = ANY($%d::bigint[])", len(args)+1))
 		args = append(args, pq.Array(ids))
 	}
+	if input.Scope.GroupRates != nil {
+		if _, err := selectedProfitRecalculationGroups(input.Scope); err != nil {
+			return nil, err
+		}
+		pairs := make([]string, 0, len(input.Scope.GroupRates))
+		for _, group := range input.Scope.GroupRates {
+			pairs = append(pairs, fmt.Sprintf("(ul.user_id = $%d AND ul.group_id IS NOT DISTINCT FROM $%d::bigint)", len(args)+1, len(args)+2))
+			args = append(args, group.UserID, group.GroupID)
+		}
+		conditions = append(conditions, "("+strings.Join(pairs, " OR ")+")")
+		if input.Scope.SnapshotMaxID > 0 {
+			conditions = append(conditions, fmt.Sprintf("ul.id <= $%d", len(args)+1))
+			args = append(args, input.Scope.SnapshotMaxID)
+		}
+	}
 	query := `SELECT ul.id, ul.user_id, ul.group_id, ul.created_at, ul.actual_cost::text,
 		(CASE WHEN pc.cost IS NOT NULL THEN pc.cost
 		 WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
@@ -91,7 +107,43 @@ func loadProfitRecalculationItems(ctx context.Context, q sqlExecutor, input usag
 	if len(input.Scope.Items) > 0 && len(items) != len(input.Scope.Items) {
 		return nil, profitRecalculationConflict("Some selected usage details no longer match this scope; reload the list before previewing")
 	}
+	if len(input.Scope.GroupRates) > 0 {
+		found := make(map[string]bool)
+		for _, item := range items {
+			var group *int64
+			if item.GroupID.Valid {
+				value := item.GroupID.Int64
+				group = &value
+			}
+			found[profitRecalculationGroupKey(item.UserID, group)] = true
+		}
+		if len(found) != len(input.Scope.GroupRates) {
+			return nil, profitRecalculationConflict("Some selected user/group totals no longer match this scope; reload the list")
+		}
+	}
 	return items, nil
+}
+
+func selectedProfitRecalculationGroups(scope usagestats.ProfitRecalculationScope) (map[string]decimal.Decimal, error) {
+	if len(scope.GroupRates) == 0 || len(scope.GroupRates) > 100 || scope.Items != nil || scope.Multiplier != "" {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_GROUPS", "Select 1 to 100 user/group totals without other multiplier modes")
+	}
+	rates := make(map[string]decimal.Decimal, len(scope.GroupRates))
+	for _, group := range scope.GroupRates {
+		if group.UserID <= 0 || group.UserID > 9007199254740991 || (group.GroupID != nil && (*group.GroupID <= 0 || *group.GroupID > 9007199254740991)) || (scope.UserID > 0 && scope.UserID != group.UserID) || (scope.GroupID > 0 && (group.GroupID == nil || scope.GroupID != *group.GroupID)) {
+			return nil, infraerrors.BadRequest("INVALID_PROFIT_GROUPS", "Selected user/group pairs must be valid and within the filter")
+		}
+		key := profitRecalculationGroupKey(group.UserID, group.GroupID)
+		if _, exists := rates[key]; exists {
+			return nil, infraerrors.BadRequest("INVALID_PROFIT_GROUPS", "Selected user/group pairs must not repeat")
+		}
+		rate, err := parseProfitRecalculationRate(group.Multiplier)
+		if err != nil {
+			return nil, err
+		}
+		rates[key] = rate
+	}
+	return rates, nil
 }
 
 func selectedProfitRecalculationIDs(scope usagestats.ProfitRecalculationScope) ([]int64, error) {
@@ -111,6 +163,14 @@ func selectedProfitRecalculationIDs(scope usagestats.ProfitRecalculationScope) (
 }
 
 func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, items []profitRecalculationItem) (*usagestats.ProfitRecalculationPreview, string, error) {
+	var groupRates map[string]decimal.Decimal
+	if input.Scope.GroupRates != nil {
+		var err error
+		groupRates, err = selectedProfitRecalculationGroups(input.Scope)
+		if err != nil {
+			return nil, "", err
+		}
+	}
 	selected := make(map[int64]decimal.Decimal, len(input.Scope.Items))
 	if len(input.Scope.Items) > 0 {
 		if _, err := selectedProfitRecalculationIDs(input.Scope); err != nil {
@@ -128,7 +188,7 @@ func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, ite
 		}
 	}
 	var uniform decimal.Decimal
-	if len(selected) == 0 {
+	if len(selected) == 0 && len(groupRates) == 0 {
 		var err error
 		uniform, err = parseProfitRecalculationRate(input.Scope.Multiplier)
 		if err != nil {
@@ -138,6 +198,9 @@ func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, ite
 	result := &usagestats.ProfitRecalculationPreview{Scope: input.Scope, MatchedRecords: int64(len(items))}
 	revenue, oldCost, oldCoveredRevenue, newCost := decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
 	limit := decimal.NewFromInt(1000000000)
+	groupRevenue := make(map[string]decimal.Decimal, len(groupRates))
+	groupCosts := make(map[string]decimal.Decimal, len(groupRates))
+	groupsSeen := make(map[string]bool, len(groupRates))
 	for i := range items {
 		item := &items[i]
 		rate := uniform
@@ -148,6 +211,21 @@ func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, ite
 				return nil, "", profitRecalculationConflict("Selected usage details changed; reload the list")
 			}
 		}
+		var groupKey string
+		if len(groupRates) > 0 {
+			var group *int64
+			if item.GroupID.Valid {
+				value := item.GroupID.Int64
+				group = &value
+			}
+			groupKey = profitRecalculationGroupKey(item.UserID, group)
+			var exists bool
+			rate, exists = groupRates[groupKey]
+			if !exists {
+				return nil, "", profitRecalculationConflict("Selected user/group membership changed")
+			}
+			groupsSeen[groupKey] = true
+		}
 		amount, err := decimal.NewFromString(item.Revenue)
 		if err != nil || amount.IsNegative() || amount.GreaterThan(limit) {
 			return nil, "", infraerrors.BadRequest("INVALID_PROFIT_AMOUNT", "Usage contains an invalid consumption amount")
@@ -157,6 +235,14 @@ func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, ite
 			return nil, "", infraerrors.BadRequest("INVALID_PROFIT_AMOUNT", "Usage contains an invalid original cost")
 		}
 		cost := amount.Mul(rate).Round(6)
+		if len(groupRates) > 0 {
+			// Cumulative rounding distributes the group's exact total across audit
+			// rows without negatives or per-request rounding drift.
+			groupRevenue[groupKey] = groupRevenue[groupKey].Add(amount)
+			rounded := groupRevenue[groupKey].Mul(rate).Round(6)
+			cost = rounded.Sub(groupCosts[groupKey])
+			groupCosts[groupKey] = rounded
+		}
 		if cost.GreaterThan(limit) {
 			return nil, "", infraerrors.BadRequest("INVALID_PROFIT_AMOUNT", "Calculated costs exceed the supported limit")
 		}
@@ -169,6 +255,9 @@ func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, ite
 		} else {
 			result.UnknownCostRecords++
 		}
+	}
+	if len(groupRates) > 0 && len(groupsSeen) != len(groupRates) {
+		return nil, "", profitRecalculationConflict("A selected user/group total is empty")
 	}
 	if revenue.GreaterThan(limit) || oldCost.GreaterThan(limit) || newCost.GreaterThan(limit) {
 		return nil, "", infraerrors.BadRequest("INVALID_PROFIT_AMOUNT", "Select a smaller interval; totals exceed USD 1 billion")
@@ -205,6 +294,9 @@ func parseProfitRecalculationRate(raw string) (decimal.Decimal, error) {
 }
 
 func (r *usageLogRepository) PreviewProfitRecalculation(ctx context.Context, input usagestats.ProfitRecalculationInput) (*usagestats.ProfitRecalculationPreview, error) {
+	if input.Scope.SnapshotMaxID != 0 {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_SNAPSHOT", "Preview snapshot bounds are server assigned")
+	}
 	if input.CreatedBy <= 0 || (input.Scope.UserID <= 0 && input.Scope.GroupID <= 0) || !input.StartTime.Before(input.EndTime) {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "A bounded interval and a specific user or group are required")
 	}
@@ -219,6 +311,13 @@ func (r *usageLogRepository) PreviewProfitRecalculation(ctx context.Context, inp
 	}
 	if len(items) == 0 {
 		return nil, infraerrors.BadRequest("EMPTY_PROFIT_SCOPE", "No consumption records match this scope")
+	}
+	if input.Scope.GroupRates != nil {
+		for _, item := range items {
+			if item.ID > input.Scope.SnapshotMaxID {
+				input.Scope.SnapshotMaxID = item.ID
+			}
+		}
 	}
 	preview, fingerprint, err := summarizeProfitRecalculation(input, items)
 	if err != nil {

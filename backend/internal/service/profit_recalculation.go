@@ -23,6 +23,10 @@ type profitRecalculationDetailsRepository interface {
 	ListProfitRecalculationDetails(context.Context, usagestats.ProfitRecalculationInput, int, int) (*usagestats.ProfitRecalculationDetails, error)
 }
 
+type profitRecalculationGroupsRepository interface {
+	ListProfitRecalculationGroups(context.Context, usagestats.ProfitRecalculationInput, int, int) (*usagestats.ProfitRecalculationGroups, error)
+}
+
 var profitRecalculationMultiplierPattern = regexp.MustCompile(`^\d+(?:\.\d{1,6})?$`)
 
 // PreviewProfitRecalculation validates the exact scope and requests a persisted,
@@ -33,9 +37,38 @@ func (s *UsageService) PreviewProfitRecalculation(ctx context.Context, input usa
 		return nil, err
 	}
 	scope := &input.Scope
+	if scope.SnapshotMaxID != 0 {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_SNAPSHOT", "Preview snapshot bounds are server assigned")
+	}
 	// An explicit list denotes individual usage records, not a scope-wide rule.
 	// Do not silently fall back to a global multiplier for an empty selection.
-	if scope.Items != nil {
+	if scope.GroupRates != nil {
+		if len(scope.GroupRates) == 0 || len(scope.GroupRates) > 100 || scope.Items != nil || strings.TrimSpace(scope.Multiplier) != "" {
+			return nil, infraerrors.BadRequest("INVALID_PROFIT_GROUPS", "Select 1 to 100 user/group totals without another multiplier mode")
+		}
+		scope.GroupRates = append([]usagestats.ProfitRecalculationGroupRate(nil), scope.GroupRates...)
+		seen := make(map[string]bool, len(scope.GroupRates))
+		for i := range scope.GroupRates {
+			group := &scope.GroupRates[i]
+			if group.UserID <= 0 || group.UserID > 9007199254740991 || (group.GroupID != nil && (*group.GroupID <= 0 || *group.GroupID > 9007199254740991)) || (scope.UserID > 0 && scope.UserID != group.UserID) || (scope.GroupID > 0 && (group.GroupID == nil || scope.GroupID != *group.GroupID)) {
+				return nil, infraerrors.BadRequest("INVALID_PROFIT_GROUPS", "Selected user/group pairs must be valid and within the filter")
+			}
+			key := fmt.Sprintf("%d:null", group.UserID)
+			if group.GroupID != nil {
+				value := *group.GroupID
+				group.GroupID = &value
+				key = fmt.Sprintf("%d:%d", group.UserID, value)
+			}
+			if seen[key] {
+				return nil, infraerrors.BadRequest("INVALID_PROFIT_GROUPS", "Selected user/group pairs must not repeat")
+			}
+			seen[key] = true
+			group.Multiplier, err = normalizeProfitRecalculationMultiplier(group.Multiplier)
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else if scope.Items != nil {
 		if len(scope.Items) == 0 || len(scope.Items) > 1000 || strings.TrimSpace(scope.Multiplier) != "" {
 			return nil, infraerrors.BadRequest("INVALID_PROFIT_ITEMS", "Select 1 to 1000 usage records with individual multipliers; do not also supply a scope multiplier")
 		}
@@ -82,7 +115,7 @@ func (s *UsageService) ListProfitRecalculationDetails(ctx context.Context, input
 	if err != nil {
 		return nil, err
 	}
-	if input.Scope.Items != nil || strings.TrimSpace(input.Scope.Multiplier) != "" {
+	if input.Scope.Items != nil || input.Scope.GroupRates != nil || input.Scope.SnapshotMaxID != 0 || strings.TrimSpace(input.Scope.Multiplier) != "" {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "Detail queries do not accept cost multipliers or selected write items")
 	}
 	repo, ok := s.usageRepo.(profitRecalculationDetailsRepository)
@@ -92,12 +125,30 @@ func (s *UsageService) ListProfitRecalculationDetails(ctx context.Context, input
 	return repo.ListProfitRecalculationDetails(ctx, input, page, pageSize)
 }
 
+func (s *UsageService) ListProfitRecalculationGroups(ctx context.Context, input usagestats.ProfitRecalculationInput, page, pageSize int) (*usagestats.ProfitRecalculationGroups, error) {
+	if page < 1 || page > 1000000 || pageSize < 1 || pageSize > 100 {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_PAGINATION", "Use page 1 to 1000000 and page_size 1 to 100")
+	}
+	input, err := normalizeProfitRecalculationScope(input)
+	if err != nil {
+		return nil, err
+	}
+	if input.Scope.Items != nil || input.Scope.GroupRates != nil || input.Scope.SnapshotMaxID != 0 || strings.TrimSpace(input.Scope.Multiplier) != "" {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "Group queries do not accept multipliers, snapshots or write selections")
+	}
+	repo, ok := s.usageRepo.(profitRecalculationGroupsRepository)
+	if !ok {
+		return nil, fmt.Errorf("usage repository does not support grouped profit queries")
+	}
+	return repo.ListProfitRecalculationGroups(ctx, input, page, pageSize)
+}
+
 func normalizeProfitRecalculationScope(input usagestats.ProfitRecalculationInput) (usagestats.ProfitRecalculationInput, error) {
 	if input.CreatedBy <= 0 {
 		return input, infraerrors.Unauthorized("UNAUTHORIZED", "Administrator identity required")
 	}
 	scope := &input.Scope
-	if scope.UserID < 0 || scope.GroupID < 0 || (scope.UserID == 0 && scope.GroupID == 0) {
+	if scope.UserID < 0 || scope.UserID > 9007199254740991 || scope.GroupID < 0 || scope.GroupID > 9007199254740991 || (scope.UserID == 0 && scope.GroupID == 0) {
 		return input, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "Select a user or group; unrestricted recalculation is not allowed")
 	}
 	scope.StartDate = strings.TrimSpace(scope.StartDate)

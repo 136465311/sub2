@@ -5,13 +5,47 @@ import "time"
 // ProfitRecalculationScope is an intersection: a date interval and at least one
 // specific usage owner or group. Multiplier is applied to actual consumption.
 type ProfitRecalculationScope struct {
-	StartDate  string                    `json:"start_date"`
-	EndDate    string                    `json:"end_date"`
-	Timezone   string                    `json:"timezone"`
-	UserID     int64                     `json:"user_id"`
-	GroupID    int64                     `json:"group_id"`
-	Multiplier string                    `json:"multiplier,omitempty"`
-	Items      []ProfitRecalculationRate `json:"items,omitempty"`
+	StartDate  string                         `json:"start_date"`
+	EndDate    string                         `json:"end_date"`
+	Timezone   string                         `json:"timezone"`
+	UserID     int64                          `json:"user_id"`
+	GroupID    int64                          `json:"group_id"`
+	Multiplier string                         `json:"multiplier,omitempty"`
+	Items      []ProfitRecalculationRate      `json:"items,omitempty"`
+	GroupRates []ProfitRecalculationGroupRate `json:"group_rates,omitempty"`
+	// SnapshotMaxID is assigned by the server when grouped preview membership is frozen.
+	SnapshotMaxID int64 `json:"snapshot_max_id,omitempty"`
+}
+
+// ProfitRecalculationGroupRate applies once to one user's consumption in one
+// group across the selected interval. A nil group is distinct from every ID.
+type ProfitRecalculationGroupRate struct {
+	UserID     int64  `json:"user_id"`
+	GroupID    *int64 `json:"group_id"`
+	Multiplier string `json:"multiplier"`
+}
+
+type ProfitRecalculationGroup struct {
+	GroupKey       string    `json:"group_key"`
+	UserID         int64     `json:"user_id"`
+	UserEmail      string    `json:"user_email"`
+	GroupID        *int64    `json:"group_id"`
+	GroupName      string    `json:"group_name"`
+	RequestCount   int64     `json:"request_count"`
+	FirstCreatedAt time.Time `json:"first_created_at"`
+	LastCreatedAt  time.Time `json:"last_created_at"`
+	Revenue        float64   `json:"revenue"`
+	RevenueExact   string    `json:"revenue_exact"`
+	Cost           float64   `json:"cost"`
+	Profit         float64   `json:"profit"`
+	CostKnown      bool      `json:"cost_known"`
+}
+
+type ProfitRecalculationGroups struct {
+	Items    []ProfitRecalculationGroup `json:"items"`
+	Total    int64                      `json:"total"`
+	Page     int                        `json:"page"`
+	PageSize int                        `json:"page_size"`
 }
 
 // ProfitRecalculationRate changes exactly one usage detail, not every row in a scope.

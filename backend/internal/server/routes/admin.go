@@ -722,6 +722,7 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		usage.GET("/profit-analysis", h.Admin.Usage.ProfitAnalysis)
 		usage.POST("/profit-adjustments", h.Admin.Usage.CreateProfitAdjustment)
 		usage.GET("/profit-recalculations/details", h.Admin.Usage.ListProfitRecalculationDetails)
+		usage.GET("/profit-recalculations/groups", h.Admin.Usage.ListProfitRecalculationGroups)
 		usage.POST("/profit-recalculations/preview", h.Admin.Usage.PreviewProfitRecalculation)
 		usage.POST("/profit-recalculations/confirm", h.Admin.Usage.ConfirmProfitRecalculation)
 		usage.GET("/stats", h.Admin.Usage.Stats)

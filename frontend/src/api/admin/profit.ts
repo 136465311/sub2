@@ -85,11 +85,41 @@ export interface ProfitRecalculationScope {
   group_id?: number
   multiplier?: string
   items?: ProfitRecalculationRate[]
+  group_rates?: ProfitRecalculationGroupRate[]
 }
 
 export interface ProfitRecalculationRate {
   usage_log_id: number
   multiplier: string
+}
+
+export interface ProfitRecalculationGroupRate {
+  user_id: number
+  group_id: number | null
+  multiplier: string
+}
+
+export interface ProfitRecalculationGroup {
+  group_key: string
+  user_id: number
+  user_email: string
+  group_id: number | null
+  group_name: string
+  request_count: number
+  first_created_at: string
+  last_created_at: string
+  revenue: number
+  revenue_exact?: string
+  cost: number
+  profit: number
+  cost_known: boolean
+}
+
+export interface ProfitRecalculationGroups {
+  items: ProfitRecalculationGroup[]
+  total: number
+  page: number
+  page_size: number
 }
 
 export interface ProfitRecalculationDetail {
@@ -113,7 +143,12 @@ export interface ProfitRecalculationDetails {
   page_size: number
 }
 
-export type ProfitRecalculationDetailsFilters = Omit<ProfitRecalculationScope, 'multiplier' | 'items'> & { page?: number; page_size?: number }
+export type ProfitRecalculationDetailsFilters = Omit<ProfitRecalculationScope, 'multiplier' | 'items' | 'group_rates'> & { page?: number; page_size?: number }
+
+export async function getProfitRecalculationGroups(filters: ProfitRecalculationDetailsFilters): Promise<ProfitRecalculationGroups> {
+  const { data } = await apiClient.get<ProfitRecalculationGroups>('/admin/usage/profit-recalculations/groups', { params: filters })
+  return data
+}
 
 export async function getProfitRecalculationDetails(filters: ProfitRecalculationDetailsFilters): Promise<ProfitRecalculationDetails> {
   const { data } = await apiClient.get<ProfitRecalculationDetails>('/admin/usage/profit-recalculations/details', { params: filters })
@@ -167,6 +202,7 @@ export const adminProfitAPI = {
   getProfitAnalysis,
   createProfitAdjustment,
   getProfitRecalculationDetails,
+  getProfitRecalculationGroups,
   previewProfitRecalculation,
   confirmProfitRecalculation
 }

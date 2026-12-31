@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,14 @@ import (
 // ListProfitRecalculationDetails exposes read-only, paged accounting detail.
 // Multipliers are edited per returned record and submitted to preview later.
 func (h *UsageHandler) ListProfitRecalculationDetails(c *gin.Context) {
+	h.listProfitRecalculationRows(c, false)
+}
+
+func (h *UsageHandler) ListProfitRecalculationGroups(c *gin.Context) {
+	h.listProfitRecalculationRows(c, true)
+}
+
+func (h *UsageHandler) listProfitRecalculationRows(c *gin.Context, grouped bool) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "Administrator identity required")
@@ -48,17 +57,26 @@ func (h *UsageHandler) ListProfitRecalculationDetails(c *gin.Context) {
 		response.BadRequest(c, "Invalid user_id, group_id, page or page_size")
 		return
 	}
-	if c.Query("multiplier") != "" || c.Query("items") != "" {
+	_, snapshotProvided := c.Request.URL.Query()["snapshot_max_id"]
+	_, groupRatesProvided := c.Request.URL.Query()["group_rates"]
+	if c.Query("multiplier") != "" || c.Query("items") != "" || snapshotProvided || groupRatesProvided {
 		response.BadRequest(c, "Detail queries do not accept multipliers or write selections")
 		return
 	}
-	items, err := h.usageService.ListProfitRecalculationDetails(c.Request.Context(), usagestats.ProfitRecalculationInput{
+	input := usagestats.ProfitRecalculationInput{
 		Scope: usagestats.ProfitRecalculationScope{
 			StartDate: c.Query("start_date"), EndDate: c.Query("end_date"), Timezone: c.Query("timezone"),
 			UserID: userID, GroupID: groupID,
 		},
 		CreatedBy: subject.UserID,
-	}, int(page), int(pageSize))
+	}
+	var items any
+	var err error
+	if grouped {
+		items, err = h.usageService.ListProfitRecalculationGroups(c.Request.Context(), input, int(page), int(pageSize))
+	} else {
+		items, err = h.usageService.ListProfitRecalculationDetails(c.Request.Context(), input, int(page), int(pageSize))
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -75,7 +93,23 @@ func (h *UsageHandler) PreviewProfitRecalculation(c *gin.Context) {
 		return
 	}
 	var scope usagestats.ProfitRecalculationScope
-	if err := c.ShouldBindJSON(&scope); err != nil {
+	var raw json.RawMessage
+	if err := c.ShouldBindJSON(&raw); err != nil {
+		response.BadRequest(c, "Invalid request body")
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		response.BadRequest(c, "Invalid request body")
+		return
+	}
+	for field := range fields {
+		if strings.EqualFold(field, "snapshot_max_id") {
+			response.BadRequest(c, "Preview snapshots are server assigned")
+			return
+		}
+	}
+	if err := json.Unmarshal(raw, &scope); err != nil {
 		response.BadRequest(c, "Invalid request body; multiplier must be a decimal string")
 		return
 	}
