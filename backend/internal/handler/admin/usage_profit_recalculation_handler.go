@@ -59,7 +59,8 @@ func (h *UsageHandler) listProfitRecalculationRows(c *gin.Context, grouped bool)
 	}
 	_, snapshotProvided := c.Request.URL.Query()["snapshot_max_id"]
 	_, groupRatesProvided := c.Request.URL.Query()["group_rates"]
-	if c.Query("multiplier") != "" || c.Query("items") != "" || snapshotProvided || groupRatesProvided {
+	_, rateBasisProvided := c.Request.URL.Query()["rate_basis"]
+	if c.Query("multiplier") != "" || c.Query("items") != "" || snapshotProvided || groupRatesProvided || rateBasisProvided {
 		response.BadRequest(c, "Detail queries do not accept multipliers or write selections")
 		return
 	}

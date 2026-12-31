@@ -62,3 +62,28 @@ func TestUsageServiceProfitRecalculationGroupsRejectUnsafeSelections(t *testing.
 		require.Empty(t, repo.inputs)
 	}
 }
+
+func TestUsageServiceProfitRecalculationUpstreamBasisIsExplicitAndGrouped(t *testing.T) {
+	input := validProfitRecalculationInput()
+	input.Scope.Multiplier = ""
+	input.Scope.RateBasis = "upstream"
+	groupID := int64(31)
+	input.Scope.GroupRates = []usagestats.ProfitRecalculationGroupRate{{UserID: 7, GroupID: &groupID, Multiplier: "2"}}
+	repo := &profitRecalculationServiceRepository{}
+	svc := NewUsageService(repo, nil, nil, nil)
+	_, err := svc.PreviewProfitRecalculation(context.Background(), input)
+	require.NoError(t, err)
+	require.Equal(t, "upstream", repo.inputs[0].Scope.RateBasis)
+	_, err = svc.ListProfitRecalculationGroups(context.Background(), input, 1, 20)
+	require.Equal(t, 400, infraerrors.Code(err))
+	for _, basis := range []string{"unknown", "UPSTREAM", "consumption"} {
+		input.Scope.RateBasis = basis
+		_, err = svc.PreviewProfitRecalculation(context.Background(), input)
+		require.Equal(t, 400, infraerrors.Code(err))
+	}
+	input.Scope.RateBasis = "upstream"
+	input.Scope.GroupRates = nil
+	input.Scope.Multiplier = "2"
+	_, err = svc.PreviewProfitRecalculation(context.Background(), input)
+	require.Equal(t, 400, infraerrors.Code(err))
+}

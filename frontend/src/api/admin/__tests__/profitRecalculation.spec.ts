@@ -50,4 +50,11 @@ describe('profit recalculation API', () => {
     expect(post.mock.calls[0]![1]).not.toHaveProperty('items')
     expect(post.mock.calls[0]![1]).not.toHaveProperty('multiplier')
   })
+  it('sends the explicit upstream pricing basis without substituting customer consumption', async () => {
+    const input: ProfitRecalculationScope = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', user_id: 11, rate_basis: 'upstream', group_rates: [{ user_id: 11, group_id: 31, multiplier: '2.000000' }] }
+    post.mockResolvedValue({ data: { id: 'upstream-preview', scope: input } })
+    await adminProfitAPI.previewProfitRecalculation(input)
+    expect(post).toHaveBeenCalledWith('/admin/usage/profit-recalculations/preview', input)
+    expect(post.mock.calls[0]![1].rate_basis).toBe('upstream')
+  })
 })

@@ -13,6 +13,9 @@ type ProfitRecalculationScope struct {
 	Multiplier string                         `json:"multiplier,omitempty"`
 	Items      []ProfitRecalculationRate      `json:"items,omitempty"`
 	GroupRates []ProfitRecalculationGroupRate `json:"group_rates,omitempty"`
+	// Empty retains legacy consumption-based previews; upstream uses the stored
+	// account-pricing base and never customer charges as the multiplier base.
+	RateBasis string `json:"rate_basis,omitempty"`
 	// SnapshotMaxID is assigned by the server when grouped preview membership is frozen.
 	SnapshotMaxID int64 `json:"snapshot_max_id,omitempty"`
 }
@@ -26,19 +29,28 @@ type ProfitRecalculationGroupRate struct {
 }
 
 type ProfitRecalculationGroup struct {
-	GroupKey       string    `json:"group_key"`
-	UserID         int64     `json:"user_id"`
-	UserEmail      string    `json:"user_email"`
-	GroupID        *int64    `json:"group_id"`
-	GroupName      string    `json:"group_name"`
-	RequestCount   int64     `json:"request_count"`
-	FirstCreatedAt time.Time `json:"first_created_at"`
-	LastCreatedAt  time.Time `json:"last_created_at"`
-	Revenue        float64   `json:"revenue"`
-	RevenueExact   string    `json:"revenue_exact"`
-	Cost           float64   `json:"cost"`
-	Profit         float64   `json:"profit"`
-	CostKnown      bool      `json:"cost_known"`
+	GroupKey                         string     `json:"group_key"`
+	UserID                           int64      `json:"user_id"`
+	UserEmail                        string     `json:"user_email"`
+	GroupID                          *int64     `json:"group_id"`
+	GroupName                        string     `json:"group_name"`
+	RequestCount                     int64      `json:"request_count"`
+	FirstCreatedAt                   time.Time  `json:"first_created_at"`
+	LastCreatedAt                    time.Time  `json:"last_created_at"`
+	Revenue                          float64    `json:"revenue"`
+	RevenueExact                     string     `json:"revenue_exact"`
+	Cost                             float64    `json:"cost"`
+	Profit                           float64    `json:"profit"`
+	CostKnown                        bool       `json:"cost_known"`
+	UpstreamBaseCost                 float64    `json:"upstream_base_cost"`
+	UpstreamBaseCostExact            string     `json:"upstream_base_cost_exact"`
+	UpstreamBaseKnown                bool       `json:"upstream_base_known"`
+	UpstreamMultiplierMin            *string    `json:"upstream_multiplier_min"`
+	UpstreamMultiplierMax            *string    `json:"upstream_multiplier_max"`
+	UpstreamMultiplierCount          int64      `json:"upstream_multiplier_count"`
+	UpstreamMultiplierMissingRecords int64      `json:"upstream_multiplier_missing_records"`
+	UpstreamRateSource               string     `json:"upstream_rate_source"`
+	UpstreamObservedAt               *time.Time `json:"upstream_observed_at"`
 }
 
 type ProfitRecalculationGroups struct {

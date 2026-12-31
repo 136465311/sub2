@@ -55,6 +55,7 @@
                 <th class="px-3 py-3 text-right">{{ t('admin.profitWorkbench.consumption') }}</th>
                 <th class="px-3 py-3 text-right">{{ t('admin.profitWorkbench.oldCost') }}</th>
                 <th class="px-3 py-3 text-right">{{ t('admin.profitWorkbench.oldProfit') }}</th>
+                <th class="whitespace-nowrap px-3 py-3 text-right" :title="t('admin.profitWorkbench.upstreamBaseHint')">{{ t('admin.profitWorkbench.upstreamBase') }}</th>
                 <th class="whitespace-nowrap px-3 py-3 text-right" :title="t('admin.profitWorkbench.oldMultiplierHint')">{{ t('admin.profitWorkbench.oldMultiplier') }}</th>
                 <th class="min-w-[150px] px-3 py-3">{{ t('admin.profitWorkbench.newMultiplier') }}</th>
                 <th class="px-3 py-3 text-right">{{ t('admin.profitWorkbench.newCost') }}</th>
@@ -62,7 +63,7 @@
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100 text-gray-700 dark:divide-dark-700 dark:text-gray-200">
-              <tr v-if="loading"><td colspan="10" class="px-4 py-10 text-center text-gray-500">{{ t('admin.profitWorkbench.processing') }}</td></tr>
+              <tr v-if="loading"><td colspan="11" class="px-4 py-10 text-center text-gray-500">{{ t('admin.profitWorkbench.processing') }}</td></tr>
               <tr v-for="row in loading ? [] : rows" :key="row.group_key" :data-row-id="row.group_key" data-test="detail-row" :class="selectedIds.includes(row.group_key) ? 'bg-primary-50/40 dark:bg-primary-900/10' : ''">
                 <td class="px-3 py-3"><input type="checkbox" class="rounded border-gray-300 text-primary-600" :checked="selectedIds.includes(row.group_key)" :disabled="busy" :aria-label="`${t('admin.profitWorkbench.select')} ${groupLabel(row)}`" data-test="select-row" @change="selectRow(row.group_key, ($event.target as HTMLInputElement).checked)" /></td>
                 <td class="max-w-xs px-3 py-3"><p class="truncate">{{ row.user_email || `#${row.user_id}` }}</p><p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ row.group_name || (row.group_id ? `#${row.group_id}` : t('admin.profitWorkbench.ungrouped')) }}</p></td>
@@ -70,16 +71,23 @@
                 <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">{{ money(row.revenue) }}</td>
                 <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" data-test="old-cost">{{ row.cost_known ? money(row.cost) : '—' }}</td>
                 <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" data-test="old-profit">{{ row.cost_known ? money(row.profit) : '—' }}</td>
-                <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :title="t('admin.profitWorkbench.oldMultiplierHint')" data-test="old-multiplier">{{ originalProfitGroupMultiplier(row) === null ? '—' : `${originalProfitGroupMultiplier(row)}×` }}</td>
+                <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :title="t('admin.profitWorkbench.upstreamBaseHint')" data-test="upstream-base">{{ row.upstream_base_known ? money(row.upstream_base_cost!) : '—' }}</td>
+                <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :title="upstreamRateHint(row)">
+                  <span data-test="old-multiplier">{{ originalProfitGroupMultiplier(row) === null ? '—' : `${originalProfitGroupMultiplier(row)}×` }}</span>
+                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400" data-test="upstream-rate-source">{{ upstreamRateSource(row) }}</p>
+                  <p v-if="(row.upstream_multiplier_count ?? 0) > 1" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-test="multiple-upstream-rates">{{ t('admin.profitWorkbench.multipleUpstreamRates') }}</p>
+                  <p v-if="(row.upstream_multiplier_missing_records ?? 0) > 0 && originalProfitGroupMultiplier(row) !== null" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-test="partial-unknown-rates">{{ t('admin.profitWorkbench.partialUnknownRates') }}</p>
+                </td>
                 <td class="px-3 py-3">
                   <label :for="`profit-row-rate-${row.group_key}`" class="sr-only">{{ t('admin.profitWorkbench.multiplier') }} {{ groupLabel(row) }}</label>
                   <input :id="`profit-row-rate-${row.group_key}`" :value="drafts[row.group_key] ?? ''" type="text" inputmode="decimal" maxlength="20" class="input min-w-[130px] tabular-nums" placeholder="—" :disabled="busy" :aria-invalid="!!drafts[row.group_key] && !validMultiplier(drafts[row.group_key]!)" data-test="row-multiplier" @input="editRow(row.group_key, ($event.target as HTMLInputElement).value)" />
                   <p v-if="drafts[row.group_key] && !validMultiplier(drafts[row.group_key]!)" class="mt-1 text-xs text-red-600 dark:text-red-300">{{ t('admin.profitWorkbench.invalidMultiplier') }}</p>
+                  <p v-if="row.upstream_base_known !== true" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-test="unknown-upstream-base">{{ t('admin.profitWorkbench.unknownUpstreamBase') }}</p>
                 </td>
                 <td class="whitespace-nowrap px-3 py-3 text-right font-medium tabular-nums" data-test="row-new-cost">{{ rowCalculation(row)?.valid ? money(rowCalculation(row)!.cost) : '—' }}</td>
                 <td class="whitespace-nowrap px-3 py-3 text-right font-medium tabular-nums" data-test="row-new-profit">{{ rowCalculation(row)?.valid ? money(rowCalculation(row)!.profit) : '—' }}</td>
               </tr>
-              <tr v-if="!loading && !rows.length"><td colspan="10" class="px-4 py-10 text-center text-gray-500">{{ t('admin.profitWorkbench.noRecords') }}</td></tr>
+              <tr v-if="!loading && !rows.length"><td colspan="11" class="px-4 py-10 text-center text-gray-500">{{ t('admin.profitWorkbench.noRecords') }}</td></tr>
             </tbody>
           </table>
         </div>
@@ -206,7 +214,7 @@ const selectedEdits = computed(() => Object.fromEntries(selectedIds.value.map(id
 const calculation = computed(() => calculateProfitGroups(rows.value, selectedEdits.value))
 const hasDrafts = computed(() => selectedIds.value.length > 0 || Object.values(drafts.value).some(value => value.trim() !== ''))
 const expired = computed(() => !!preview.value && (!Number.isFinite(Date.parse(preview.value.expires_at)) || Date.parse(preview.value.expires_at) <= now.value))
-const canConfirm = computed(() => !!preview.value && preview.value.matched_records > 0 && !preview.value.confirmed && !expired.value)
+const canConfirm = computed(() => !!preview.value && preview.value.scope.rate_basis === 'upstream' && preview.value.matched_records > 0 && !preview.value.confirmed && !expired.value)
 const expiryLabel = computed(() => preview.value ? new Date(preview.value.expires_at).toLocaleString(locale.value) : '')
 const previewScopeLabel = computed(() => {
   const chosen = preview.value?.scope
@@ -241,6 +249,8 @@ watch(scopeKey, () => {
 function money(value: number) { return new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6 }).format(value) }
 function rowDate(value: string) { const date = new Date(value); return Number.isFinite(date.getTime()) ? date.toLocaleString(locale.value) : value }
 function groupLabel(row: ProfitRecalculationGroup) { return `${row.user_email || `#${row.user_id}`} / ${row.group_name || (row.group_id ? `#${row.group_id}` : t('admin.profitWorkbench.ungrouped'))}` }
+function upstreamRateSource(row: ProfitRecalculationGroup) { return t(`admin.profitWorkbench.${row.upstream_rate_source === 'override' ? 'upstreamRateCorrected' : row.upstream_rate_source === 'declared' ? 'upstreamRateDeclared' : row.upstream_rate_source === 'mixed' ? 'upstreamRateMixed' : 'upstreamRateUnknown'}`) }
+function upstreamRateHint(row: ProfitRecalculationGroup) { return [t('admin.profitWorkbench.oldMultiplierHint'), row.upstream_observed_at ? `${t('admin.profitWorkbench.upstreamObservedAt')} ${rowDate(row.upstream_observed_at)}` : ''].filter(Boolean).join('\n') }
 function selectedGroupLabel(userId: number, groupId: number | null) { const row = rows.value.find(item => item.group_key === profitGroupKey(userId, groupId)); return row ? groupLabel(row) : `#${userId} / ${groupId === null ? t('admin.profitWorkbench.ungrouped') : `#${groupId}`}` }
 function validDate(value: string) { if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < '0001-01-01') return false; const date = new Date(`${value}T00:00:00Z`); return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value }
 function validMultiplier(value: string) { const raw = value.trim(); return /^\d+(?:\.\d{1,6})?$/.test(raw) && raw.length <= 20 && Number.isFinite(Number(raw)) && Number(raw) <= 1000000 }
@@ -267,7 +277,10 @@ function validDetails(response: ProfitRecalculationGroups, expectedPage: number)
   return response.items.every(row => {
     if (!Number.isSafeInteger(row.user_id) || row.user_id <= 0 || (row.group_id !== null && (!Number.isSafeInteger(row.group_id) || row.group_id <= 0)) || row.group_key !== profitGroupKey(row.user_id, row.group_id) || ids.has(row.group_key) || !Number.isSafeInteger(row.request_count) || row.request_count <= 0 || !Number.isFinite(row.revenue) || row.revenue < 0 || !Number.isFinite(row.cost) || row.cost < 0 || !Number.isFinite(row.profit) || typeof row.cost_known !== 'boolean') return false
     if ((scope.value.user_id && row.user_id !== scope.value.user_id) || (scope.value.group_id && row.group_id !== scope.value.group_id) || !Number.isFinite(Date.parse(row.first_created_at)) || !Number.isFinite(Date.parse(row.last_created_at)) || Date.parse(row.first_created_at) > Date.parse(row.last_created_at)) return false
-    if (!calculateProfitGroups([row], { [row.group_key]: '0' }).valid) return false
+    const check = calculateProfitGroups([row], { [row.group_key]: '0' })
+    // Unknown historical bases must remain visible for review, but can never
+    // fall back to multiplying customer revenue or be selected for repricing.
+    if (!check.valid && check.error !== 'basis') return false
     ids.add(row.group_key)
     return true
   })
@@ -321,20 +334,22 @@ async function runCalculation() {
   if (busy.value || disposed) return
   errorMessage.value = validateScope()
   if (errorMessage.value) return
-  if (!selectedIds.value.length || !calculation.value.valid) { errorMessage.value = t('admin.profitWorkbench.invalidSelectedRows'); return }
+  if (!selectedIds.value.length || !calculation.value.valid) { errorMessage.value = t(calculation.value.error === 'basis' ? 'admin.profitWorkbench.unknownUpstreamBase' : 'admin.profitWorkbench.invalidSelectedRows'); return }
   if (props.mode === 'reference') { referenceVisible.value = true; return }
   const current = sequence
   const revision = editSequence
-  const input: ProfitRecalculationScope = { ...scope.value, group_rates: calculation.value.items.map(item => ({ user_id: item.user_id, group_id: item.group_id, multiplier: item.multiplier })) }
+  const input: ProfitRecalculationScope = { ...scope.value, rate_basis: 'upstream', group_rates: calculation.value.items.map(item => ({ user_id: item.user_id, group_id: item.group_id, multiplier: item.multiplier })) }
   preview.value = null
   previewing.value = true
   try {
     const response = await adminProfitAPI.previewProfitRecalculation(input)
+    if (response.scope.rate_basis !== 'upstream') throw new Error('Unexpected calculation basis')
     if (!disposed && current === sequence && revision === editSequence) preview.value = response
   } catch (error) {
     if (!disposed && current === sequence && revision === editSequence) {
       const reason = error && typeof error === 'object' ? error as { code?: string; reason?: string } : null
-      errorMessage.value = t(reason?.code === 'PROFIT_RECALCULATION_TOO_LARGE' || reason?.reason === 'PROFIT_RECALCULATION_TOO_LARGE' ? 'admin.profitWorkbench.tooManyRequests' : 'admin.profitWorkbench.previewFailed')
+      const code = reason?.code ?? reason?.reason
+      errorMessage.value = t(code === 'PROFIT_RECALCULATION_TOO_LARGE' ? 'admin.profitWorkbench.tooManyRequests' : code === 'UNKNOWN_UPSTREAM_BASE' || code === 'PROFIT_UPSTREAM_BASE_UNKNOWN' || code === 'UNKNOWN_PROFIT_UPSTREAM_BASE' ? 'admin.profitWorkbench.unknownUpstreamBase' : 'admin.profitWorkbench.previewFailed')
     }
   }
   finally { if (!disposed && current === sequence) previewing.value = false }

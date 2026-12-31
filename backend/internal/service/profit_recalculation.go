@@ -37,6 +37,9 @@ func (s *UsageService) PreviewProfitRecalculation(ctx context.Context, input usa
 		return nil, err
 	}
 	scope := &input.Scope
+	if scope.RateBasis != "" && (scope.RateBasis != "upstream" || scope.GroupRates == nil) {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_RATE_BASIS", "Upstream multipliers require explicit grouped selections")
+	}
 	if scope.SnapshotMaxID != 0 {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_SNAPSHOT", "Preview snapshot bounds are server assigned")
 	}
@@ -115,7 +118,7 @@ func (s *UsageService) ListProfitRecalculationDetails(ctx context.Context, input
 	if err != nil {
 		return nil, err
 	}
-	if input.Scope.Items != nil || input.Scope.GroupRates != nil || input.Scope.SnapshotMaxID != 0 || strings.TrimSpace(input.Scope.Multiplier) != "" {
+	if input.Scope.Items != nil || input.Scope.GroupRates != nil || input.Scope.SnapshotMaxID != 0 || input.Scope.RateBasis != "" || strings.TrimSpace(input.Scope.Multiplier) != "" {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "Detail queries do not accept cost multipliers or selected write items")
 	}
 	repo, ok := s.usageRepo.(profitRecalculationDetailsRepository)
@@ -133,7 +136,7 @@ func (s *UsageService) ListProfitRecalculationGroups(ctx context.Context, input 
 	if err != nil {
 		return nil, err
 	}
-	if input.Scope.Items != nil || input.Scope.GroupRates != nil || input.Scope.SnapshotMaxID != 0 || strings.TrimSpace(input.Scope.Multiplier) != "" {
+	if input.Scope.Items != nil || input.Scope.GroupRates != nil || input.Scope.SnapshotMaxID != 0 || input.Scope.RateBasis != "" || strings.TrimSpace(input.Scope.Multiplier) != "" {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "Group queries do not accept multipliers, snapshots or write selections")
 	}
 	repo, ok := s.usageRepo.(profitRecalculationGroupsRepository)

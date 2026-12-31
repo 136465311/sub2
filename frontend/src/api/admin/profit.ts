@@ -86,6 +86,7 @@ export interface ProfitRecalculationScope {
   multiplier?: string
   items?: ProfitRecalculationRate[]
   group_rates?: ProfitRecalculationGroupRate[]
+  rate_basis?: 'upstream'
 }
 
 export interface ProfitRecalculationRate {
@@ -113,6 +114,15 @@ export interface ProfitRecalculationGroup {
   cost: number
   profit: number
   cost_known: boolean
+  upstream_base_cost?: number
+  upstream_base_cost_exact?: string
+  upstream_base_known?: boolean
+  upstream_multiplier_min?: string | null
+  upstream_multiplier_max?: string | null
+  upstream_multiplier_count?: number
+  upstream_multiplier_missing_records?: number
+  upstream_rate_source?: 'declared' | 'override' | 'mixed' | 'unknown'
+  upstream_observed_at?: string | null
 }
 
 export interface ProfitRecalculationGroups {
@@ -143,7 +153,7 @@ export interface ProfitRecalculationDetails {
   page_size: number
 }
 
-export type ProfitRecalculationDetailsFilters = Omit<ProfitRecalculationScope, 'multiplier' | 'items' | 'group_rates'> & { page?: number; page_size?: number }
+export type ProfitRecalculationDetailsFilters = Omit<ProfitRecalculationScope, 'multiplier' | 'items' | 'group_rates' | 'rate_basis'> & { page?: number; page_size?: number }
 
 export async function getProfitRecalculationGroups(filters: ProfitRecalculationDetailsFilters): Promise<ProfitRecalculationGroups> {
   const { data } = await apiClient.get<ProfitRecalculationGroups>('/admin/usage/profit-recalculations/groups', { params: filters })

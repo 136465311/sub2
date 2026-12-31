@@ -43,7 +43,7 @@ func newProfitRecalculationPostgresFixture(t *testing.T) *sql.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.Exec(`
 		CREATE TABLE users (id BIGINT PRIMARY KEY, email TEXT NOT NULL, balance NUMERIC NOT NULL DEFAULT 100);
-		CREATE TABLE accounts (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
+		CREATE TABLE accounts (id BIGINT PRIMARY KEY, name TEXT NOT NULL,extra JSONB NOT NULL DEFAULT '{}');
 		CREATE TABLE groups (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
 		CREATE TABLE usage_logs (
 		 id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, account_id BIGINT NOT NULL, group_id BIGINT,
@@ -53,7 +53,7 @@ func newProfitRecalculationPostgresFixture(t *testing.T) *sql.DB {
 		 created_at TIMESTAMPTZ NOT NULL);
 		CREATE TABLE profit_adjustments (id BIGSERIAL PRIMARY KEY, adjustment_date DATE, amount NUMERIC, note TEXT DEFAULT '',created_at TIMESTAMPTZ DEFAULT NOW());
 		INSERT INTO users(id,email) VALUES (11,'a@example.test'),(12,'b@example.test');
-		INSERT INTO accounts VALUES (21,'A'),(22,'B');
+		INSERT INTO accounts(id,name) VALUES (21,'A'),(22,'B');
 		INSERT INTO groups VALUES (31,'A'),(32,'B');
 		INSERT INTO usage_logs(id,user_id,account_id,group_id,model,actual_cost,total_cost,created_at) VALUES
 		 (1,11,21,31,'model-a',400,140,'2026-12-01T01:00:00Z'),
@@ -64,6 +64,10 @@ func newProfitRecalculationPostgresFixture(t *testing.T) *sql.DB {
 	`)
 	require.NoError(t, err)
 	migration, err := migrations.FS.ReadFile("256_profit_recalculations.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(migration))
+	require.NoError(t, err)
+	migration, err = migrations.FS.ReadFile("257_profit_upstream_multiplier.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(migration))
 	require.NoError(t, err)

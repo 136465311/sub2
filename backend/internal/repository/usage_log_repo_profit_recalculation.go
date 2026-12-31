@@ -35,6 +35,14 @@ type profitRecalculationItem struct {
 	OldOverrideCost sql.NullString
 	OldBatchID      sql.NullString
 	NewCost         string
+	// Omitted in legacy fingerprints so existing consumption previews retain
+	// their exact serialized content. Upstream mode fingerprints every new input.
+	UpstreamAccountID             int64   `json:",omitempty"`
+	UpstreamBaseCost              string  `json:",omitempty"`
+	UpstreamBaseKnown             bool    `json:",omitempty"`
+	OldUpstreamMultiplier         *string `json:",omitempty"`
+	OldOverrideUpstreamMultiplier *string `json:",omitempty"`
+	NewUpstreamMultiplier         *string `json:",omitempty"`
 }
 
 // A single statement snapshots both the scope membership and effective costs.
@@ -74,14 +82,21 @@ func loadProfitRecalculationItems(ctx context.Context, q sqlExecutor, input usag
 			args = append(args, input.Scope.SnapshotMaxID)
 		}
 	}
-	query := `SELECT ul.id, ul.user_id, ul.group_id, ul.created_at, ul.actual_cost::text,
+	columns := `SELECT ul.id, ul.user_id, ul.group_id, ul.created_at, ul.actual_cost::text,
 		(CASE WHEN pc.cost IS NOT NULL THEN pc.cost
 		 WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
 		   AND ul.account_stats_cost IS NULL THEN 0
 		 ELSE COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1) END)::text,
 		(pc.cost IS NOT NULL OR NOT (COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image' AND ul.account_stats_cost IS NULL)),
-		pc.cost::text, pc.batch_id::text
-		FROM usage_logs ul LEFT JOIN usage_profit_costs pc ON pc.usage_log_id = ul.id ` + buildWhere(conditions) + ` ORDER BY ul.id LIMIT 50001`
+		pc.cost::text, pc.batch_id::text`
+	join := ` FROM usage_logs ul LEFT JOIN usage_profit_costs pc ON pc.usage_log_id = ul.id `
+	if input.Scope.RateBasis == "upstream" {
+		columns += `,ul.account_id,COALESCE(ul.account_stats_cost,ul.total_cost)::text,
+		 NOT (COALESCE(NULLIF(ul.billing_mode,''),CASE WHEN ul.image_count>0 THEN 'image' ELSE 'token' END)='image' AND ul.account_stats_cost IS NULL),
+		 pc.upstream_multiplier::text,a.extra->'upstream_billing_probe'`
+		join += ` LEFT JOIN accounts a ON a.id=ul.account_id `
+	}
+	query := columns + join + buildWhere(conditions) + ` ORDER BY ul.id LIMIT 50001`
 	if lock {
 		query += ` FOR UPDATE OF ul`
 	}
@@ -93,8 +108,21 @@ func loadProfitRecalculationItems(ctx context.Context, q sqlExecutor, input usag
 	items := make([]profitRecalculationItem, 0)
 	for rows.Next() {
 		var item profitRecalculationItem
-		if err := rows.Scan(&item.ID, &item.UserID, &item.GroupID, &item.CreatedAt, &item.Revenue, &item.OldCost, &item.OldCostKnown, &item.OldOverrideCost, &item.OldBatchID); err != nil {
+		values := []any{&item.ID, &item.UserID, &item.GroupID, &item.CreatedAt, &item.Revenue, &item.OldCost, &item.OldCostKnown, &item.OldOverrideCost, &item.OldBatchID}
+		var oldUpstream sql.NullString
+		var declaration []byte
+		if input.Scope.RateBasis == "upstream" {
+			values = append(values, &item.UpstreamAccountID, &item.UpstreamBaseCost, &item.UpstreamBaseKnown, &oldUpstream, &declaration)
+		}
+		if err := rows.Scan(values...); err != nil {
 			return nil, err
+		}
+		if input.Scope.RateBasis == "upstream" {
+			item.OldOverrideUpstreamMultiplier = nullableProfitString(oldUpstream)
+			item.OldUpstreamMultiplier = nullableProfitString(oldUpstream)
+			if item.OldUpstreamMultiplier == nil {
+				item.OldUpstreamMultiplier, _ = declaredProfitUpstreamMultiplier(declaration, time.Now().UTC())
+			}
 		}
 		items = append(items, item)
 		if len(items) > profitRecalculationLimit {
@@ -163,6 +191,9 @@ func selectedProfitRecalculationIDs(scope usagestats.ProfitRecalculationScope) (
 }
 
 func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, items []profitRecalculationItem) (*usagestats.ProfitRecalculationPreview, string, error) {
+	if input.Scope.RateBasis != "" && (input.Scope.RateBasis != "upstream" || input.Scope.GroupRates == nil) {
+		return nil, "", infraerrors.BadRequest("INVALID_PROFIT_RATE_BASIS", "Upstream multipliers require explicit grouped selections")
+	}
 	var groupRates map[string]decimal.Decimal
 	if input.Scope.GroupRates != nil {
 		var err error
@@ -236,9 +267,24 @@ func summarizeProfitRecalculation(input usagestats.ProfitRecalculationInput, ite
 		}
 		cost := amount.Mul(rate).Round(6)
 		if len(groupRates) > 0 {
+			basis := amount
+			if input.Scope.RateBasis == "upstream" {
+				if !item.UpstreamBaseKnown {
+					return nil, "", infraerrors.BadRequest("UNKNOWN_PROFIT_UPSTREAM_BASE", "The selected requests contain unknown upstream pricing bases; they cannot be safely recalculated")
+				}
+				basis, err = decimal.NewFromString(item.UpstreamBaseCost)
+				if err != nil || basis.IsNegative() || basis.GreaterThan(limit) {
+					return nil, "", infraerrors.BadRequest("INVALID_PROFIT_AMOUNT", "Usage contains an invalid upstream pricing base")
+				}
+				text := rate.StringFixed(6)
+				item.NewUpstreamMultiplier = &text
+			}
 			// Cumulative rounding distributes the group's exact total across audit
 			// rows without negatives or per-request rounding drift.
-			groupRevenue[groupKey] = groupRevenue[groupKey].Add(amount)
+			groupRevenue[groupKey] = groupRevenue[groupKey].Add(basis)
+			if input.Scope.RateBasis == "upstream" && groupRevenue[groupKey].GreaterThan(limit) {
+				return nil, "", infraerrors.BadRequest("INVALID_PROFIT_AMOUNT", "Select a smaller interval; upstream pricing bases exceed USD 1 billion")
+			}
 			rounded := groupRevenue[groupKey].Mul(rate).Round(6)
 			cost = rounded.Sub(groupCosts[groupKey])
 			groupCosts[groupKey] = rounded
@@ -294,6 +340,9 @@ func parseProfitRecalculationRate(raw string) (decimal.Decimal, error) {
 }
 
 func (r *usageLogRepository) PreviewProfitRecalculation(ctx context.Context, input usagestats.ProfitRecalculationInput) (*usagestats.ProfitRecalculationPreview, error) {
+	if input.Scope.RateBasis != "" && (input.Scope.RateBasis != "upstream" || input.Scope.GroupRates == nil) {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_RATE_BASIS", "Upstream multipliers require explicit grouped selections")
+	}
 	if input.Scope.SnapshotMaxID != 0 {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_SNAPSHOT", "Preview snapshot bounds are server assigned")
 	}
@@ -413,11 +462,42 @@ func (r *usageLogRepository) ConfirmProfitRecalculation(ctx context.Context, id 
 	if fingerprint != currentFingerprint {
 		return nil, profitRecalculationConflict("Consumption or costs changed since preview; preview the scope again")
 	}
+	// A legacy consumption-based confirmation clears any newer upstream-rate
+	// annotation. Read its previous value for the audit only, after validating the
+	// unchanged legacy fingerprint; never reinterpret that preview or its hash.
+	if scope.RateBasis == "" {
+		ids := make([]int64, 0, len(items))
+		byID := make(map[int64]int, len(items))
+		for i := range items {
+			ids = append(ids, items[i].ID)
+			byID[items[i].ID] = i
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT usage_log_id,upstream_multiplier::text FROM usage_profit_costs WHERE usage_log_id=ANY($1::bigint[])`, pq.Array(ids))
+		if err != nil {
+			return nil, normalizeProfitRecalculationError(err)
+		}
+		for rows.Next() {
+			var id int64
+			var previous sql.NullString
+			if err := rows.Scan(&id, &previous); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if index, ok := byID[id]; ok {
+				items[index].OldOverrideUpstreamMultiplier = nullableProfitString(previous)
+			}
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return nil, normalizeProfitRecalculationError(err)
+		}
+	}
 	// Persist in two bounded statements instead of one round trip per usage row.
 	// The audit and authoritative costs are committed atomically by this tx.
 	audit := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		var groupID, oldOverrideCost, oldBatchID any
+		var groupID, oldOverrideCost, oldBatchID, upstreamBase any
 		if item.GroupID.Valid {
 			groupID = item.GroupID.Int64
 		}
@@ -427,11 +507,16 @@ func (r *usageLogRepository) ConfirmProfitRecalculation(ctx context.Context, id 
 		if item.OldBatchID.Valid {
 			oldBatchID = item.OldBatchID.String
 		}
+		if item.NewUpstreamMultiplier != nil {
+			upstreamBase = item.UpstreamBaseCost
+		}
 		audit = append(audit, map[string]any{
 			"usage_log_id": item.ID, "user_id": item.UserID, "group_id": groupID,
 			"usage_created_at": item.CreatedAt, "revenue": item.Revenue,
 			"old_cost": item.OldCost, "old_cost_known": item.OldCostKnown,
 			"old_override_cost": oldOverrideCost, "old_batch_id": oldBatchID, "new_cost": item.NewCost,
+			"upstream_base_cost": upstreamBase, "old_upstream_multiplier": item.OldUpstreamMultiplier,
+			"old_override_upstream_multiplier": item.OldOverrideUpstreamMultiplier, "new_upstream_multiplier": item.NewUpstreamMultiplier,
 		})
 	}
 	auditJSON, err := json.Marshal(audit)
@@ -439,16 +524,20 @@ func (r *usageLogRepository) ConfirmProfitRecalculation(ctx context.Context, id 
 		return nil, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO profit_recalculation_items
-		(batch_id, usage_log_id, user_id, group_id, usage_created_at, revenue, old_cost, old_cost_known, old_override_cost, old_batch_id, new_cost)
-		SELECT $1::uuid, x.usage_log_id, x.user_id, x.group_id, x.usage_created_at, x.revenue, x.old_cost, x.old_cost_known, x.old_override_cost, x.old_batch_id, x.new_cost
+		(batch_id, usage_log_id, user_id, group_id, usage_created_at, revenue, old_cost, old_cost_known, old_override_cost, old_batch_id, new_cost,
+		 upstream_base_cost,old_upstream_multiplier,old_override_upstream_multiplier,new_upstream_multiplier)
+		SELECT $1::uuid, x.usage_log_id, x.user_id, x.group_id, x.usage_created_at, x.revenue, x.old_cost, x.old_cost_known, x.old_override_cost, x.old_batch_id, x.new_cost,
+		 x.upstream_base_cost,x.old_upstream_multiplier,x.old_override_upstream_multiplier,x.new_upstream_multiplier
 		FROM jsonb_to_recordset($2::jsonb) AS x(usage_log_id bigint, user_id bigint, group_id bigint, usage_created_at timestamptz,
-		revenue numeric, old_cost numeric, old_cost_known boolean, old_override_cost numeric, old_batch_id uuid, new_cost numeric)`, id, string(auditJSON))
+		revenue numeric, old_cost numeric, old_cost_known boolean, old_override_cost numeric, old_batch_id uuid, new_cost numeric,
+		upstream_base_cost numeric,old_upstream_multiplier numeric,old_override_upstream_multiplier numeric,new_upstream_multiplier numeric)`, id, string(auditJSON))
 	if err != nil {
 		return nil, normalizeProfitRecalculationError(err)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO usage_profit_costs (usage_log_id, cost, batch_id)
-		SELECT usage_log_id, new_cost, batch_id FROM profit_recalculation_items WHERE batch_id = $1::uuid
-		ON CONFLICT (usage_log_id) DO UPDATE SET cost = EXCLUDED.cost, batch_id = EXCLUDED.batch_id, updated_at = CURRENT_TIMESTAMP`, id)
+	_, err = tx.ExecContext(ctx, `INSERT INTO usage_profit_costs (usage_log_id, cost, batch_id,upstream_multiplier)
+		SELECT usage_log_id, new_cost, batch_id,new_upstream_multiplier FROM profit_recalculation_items WHERE batch_id = $1::uuid
+		ON CONFLICT (usage_log_id) DO UPDATE SET cost = EXCLUDED.cost, batch_id = EXCLUDED.batch_id,
+		upstream_multiplier=EXCLUDED.upstream_multiplier, updated_at = CURRENT_TIMESTAMP`, id)
 	if err != nil {
 		return nil, normalizeProfitRecalculationError(err)
 	}
