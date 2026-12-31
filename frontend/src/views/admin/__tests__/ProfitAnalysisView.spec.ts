@@ -28,6 +28,7 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } })
 }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
+vi.mock('@/components/profit/ProfitPageNav.vue', () => ({ default: { template: '<nav data-test="profit-page-nav" />' } }))
 vi.mock('vue-chartjs', () => ({
   Line: { name: 'Line', props: ['data', 'options'], template: '<div data-test="trend" />' }
 }))

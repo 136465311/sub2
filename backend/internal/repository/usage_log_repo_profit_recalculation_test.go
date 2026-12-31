@@ -1,0 +1,120 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/stretchr/testify/require"
+)
+
+func recalculationTestInput() usagestats.ProfitRecalculationInput {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	return usagestats.ProfitRecalculationInput{
+		Scope:     usagestats.ProfitRecalculationScope{StartDate: "2026-12-01", EndDate: "2026-12-01", Timezone: "UTC", UserID: 11, GroupID: 31, Multiplier: "0.600000"},
+		StartTime: start, EndTime: start.AddDate(0, 0, 1), CreatedBy: 11,
+	}
+}
+
+func recalculationTestItems() []profitRecalculationItem {
+	return []profitRecalculationItem{
+		{ID: 1, UserID: 11, GroupID: sql.NullInt64{Int64: 31, Valid: true}, CreatedAt: recalculationTestInput().StartTime.Add(time.Hour), Revenue: "400", OldCost: "140", OldCostKnown: true},
+		{ID: 2, UserID: 11, GroupID: sql.NullInt64{Int64: 31, Valid: true}, CreatedAt: recalculationTestInput().StartTime.Add(2 * time.Hour), Revenue: "600", OldCost: "210", OldCostKnown: true},
+	}
+}
+
+func TestProfitRecalculationSummaryAndFingerprint(t *testing.T) {
+	input := recalculationTestInput()
+	items := recalculationTestItems()
+	got, hash, err := summarizeProfitRecalculation(input, items)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), got.MatchedRecords)
+	require.Equal(t, 1000.0, got.Revenue)
+	require.Equal(t, 350.0, got.OldCost)
+	require.Equal(t, 650.0, got.OldProfit)
+	require.Equal(t, 600.0, got.NewCost)
+	require.Equal(t, 400.0, got.NewProfit)
+	require.Equal(t, 250.0, got.CostDelta)
+	require.Equal(t, -250.0, got.ProfitDelta)
+	require.Len(t, hash, 64)
+	items[0].Revenue = "401"
+	_, changed, err := summarizeProfitRecalculation(input, items)
+	require.NoError(t, err)
+	require.NotEqual(t, hash, changed)
+}
+
+func TestProfitRecalculationSummaryUnknownCostsAndSixDecimals(t *testing.T) {
+	input := recalculationTestInput()
+	input.Scope.Multiplier = "0.5"
+	items := []profitRecalculationItem{{ID: 1, Revenue: "0.000001", OldCost: "0", OldCostKnown: false}}
+	got, _, err := summarizeProfitRecalculation(input, items)
+	require.NoError(t, err)
+	require.Equal(t, 0.000001, got.NewCost)
+	require.Equal(t, int64(1), got.UnknownCostRecords)
+	require.Equal(t, 0.0, got.OldProfit)
+	input.Scope.Multiplier = "2"
+	got, _, err = summarizeProfitRecalculation(input, items)
+	require.NoError(t, err)
+	require.Equal(t, -0.000001, got.NewProfit)
+}
+
+func TestProfitRecalculationPreviewOnlyStoresMetadata(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+	input := recalculationTestInput()
+	mock.ExpectQuery(`(?s)SELECT ul.id.*LEFT JOIN usage_profit_costs.*ul.user_id = \$3 AND ul.group_id = \$4.*LIMIT 50001`).
+		WithArgs(input.StartTime, input.EndTime, int64(11), int64(31)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user", "group", "created", "revenue", "cost", "known", "override", "batch"}).
+			AddRow(1, 11, 31, input.StartTime.Add(time.Hour), "1000", "350", true, nil, nil))
+	mock.ExpectExec(`INSERT INTO profit_recalculations`).WithArgs(sqlmock.AnyArg(), int64(11), sqlmock.AnyArg(), input.StartTime, input.EndTime, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	got, err := repo.PreviewProfitRecalculation(context.Background(), input)
+	require.NoError(t, err)
+	require.Equal(t, 600.0, got.NewCost)
+	require.False(t, got.Confirmed)
+	require.WithinDuration(t, time.Now().Add(10*time.Minute), got.ExpiresAt, time.Second)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestProfitRecalculationRefusesUnboundedOrUnauthenticatedScope(t *testing.T) {
+	for _, input := range []usagestats.ProfitRecalculationInput{
+		{}, {Scope: usagestats.ProfitRecalculationScope{}, StartTime: recalculationTestInput().StartTime, EndTime: recalculationTestInput().EndTime, CreatedBy: 11},
+	} {
+		repo := &usageLogRepository{}
+		_, err := repo.PreviewProfitRecalculation(context.Background(), input)
+		require.Equal(t, 400, infraerrors.Code(err))
+	}
+}
+
+func TestProfitRecalculationRejectsInvalidAmounts(t *testing.T) {
+	for _, amount := range []string{"-1", "NaN", "1000000001"} {
+		items := recalculationTestItems()
+		items[0].Revenue = amount
+		_, _, err := summarizeProfitRecalculation(recalculationTestInput(), items)
+		require.Error(t, err)
+	}
+}
+
+func TestProfitRecalculationPersistedCostHasPriorityInAnalysis(t *testing.T) {
+	db, mock := newSQLMock(t)
+	input := recalculationTestInput()
+	repo := &usageLogRepository{sql: db}
+	imagePrice := 0.06
+	mock.ExpectQuery(`(?s)CASE\s+WHEN pc.cost IS NOT NULL THEN pc.cost.*AND pc.cost IS NULL.*LEFT JOIN usage_profit_costs pc ON pc.usage_log_id = ul.id`).
+		WithArgs(input.StartTime, input.EndTime, "UTC", int64(11), int64(31), int64(31), imagePrice).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"dimension", "dimension_key", "dimension_label", "requests", "revenue", "estimated_cost", "profit", "margin",
+			"cost_coverage", "image_count", "unpriced_image_requests", "unpriced_image_revenue", "image_cost_override_requests",
+		}).AddRow("summary", "", "", int64(1), 1000.0, 600.0, 400.0, 0.4, 1.0, int64(1), int64(0), 0.0, int64(0)))
+	got, err := repo.GetProfitAnalysis(context.Background(), usagestats.ProfitAnalysisFilters{
+		StartTime: input.StartTime, EndTime: input.EndTime, Timezone: "UTC", UserID: 11, GroupID: 31,
+		ImageGroupID: 31, ImageCostPerImage: &imagePrice,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 600.0, got.Summary.EstimatedCost)
+	require.False(t, got.Summary.ImageCostOverrideApplied)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

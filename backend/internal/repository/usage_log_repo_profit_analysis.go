@@ -82,6 +82,7 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 				%s AS model,
 				COALESCE(ul.actual_cost, 0) AS revenue,
 				CASE
+					WHEN pc.cost IS NOT NULL THEN pc.cost
 					WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
 						AND COALESCE(ul.group_id, 0) = $%d AND $%d::numeric > 0 THEN
 						GREATEST(COALESCE(ul.image_count, 0), 0) * $%d::numeric * COALESCE(ul.account_rate_multiplier, 1)
@@ -91,17 +92,20 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 				CASE
 					WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
 						AND ul.account_stats_cost IS NULL
+						AND pc.cost IS NULL
 						AND NOT (COALESCE(ul.group_id, 0) = $%d AND $%d::numeric > 0)
 					THEN 1 ELSE 0
 				END AS unpriced_image,
 				CASE
 					WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
+						AND pc.cost IS NULL
 						AND COALESCE(ul.group_id, 0) = $%d AND $%d::numeric > 0
 					THEN 1 ELSE 0
 				END AS image_cost_override_applied,
 				CASE WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
 					THEN GREATEST(COALESCE(ul.image_count, 0), 0) ELSE 0 END AS image_count
 			FROM usage_logs ul
+			LEFT JOIN usage_profit_costs pc ON pc.usage_log_id = ul.id
 			LEFT JOIN accounts a ON a.id = ul.account_id
 			LEFT JOIN users u ON u.id = ul.user_id
 			LEFT JOIN groups g ON g.id = ul.group_id

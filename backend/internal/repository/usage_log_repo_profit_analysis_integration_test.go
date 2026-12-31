@@ -338,6 +338,7 @@ func newProfitAnalysisIntegrationDB(t *testing.T, ctx context.Context) *sql.DB {
 			account_rate_multiplier NUMERIC(10,4),
 			created_at TIMESTAMPTZ NOT NULL
 		);
+		CREATE TABLE usage_profit_costs (usage_log_id BIGINT PRIMARY KEY, cost NUMERIC(20,6), batch_id UUID);
 		INSERT INTO users VALUES (11, 'profit@example.test'), (12, 'other@example.test');
 		INSERT INTO accounts VALUES (21, 'Banana account'), (22, 'Other account');
 		INSERT INTO groups VALUES (31, 'Banana'), (32, 'Other group');

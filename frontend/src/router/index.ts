@@ -720,6 +720,32 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/profit-recalculation',
+    name: 'AdminProfitRecalculation',
+    component: () => import('@/views/admin/ProfitWorkbenchView.vue'),
+    props: { mode: 'recalculate' },
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Profit Recalculation',
+      titleKey: 'admin.profitWorkbench.recalculate',
+      descriptionKey: 'admin.profitAnalysis.description'
+    }
+  },
+  {
+    path: '/admin/profit-calculator',
+    name: 'AdminProfitCalculator',
+    component: () => import('@/views/admin/ProfitWorkbenchView.vue'),
+    props: { mode: 'reference' },
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Profit Calculator',
+      titleKey: 'admin.profitWorkbench.reference',
+      descriptionKey: 'admin.profitAnalysis.description'
+    }
+  },
+  {
     path: '/admin/affiliates',
     redirect: '/admin/affiliates/invites'
   },

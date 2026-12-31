@@ -77,6 +77,42 @@ export interface ProfitAnalysisReport {
   adjustments: ProfitAdjustment[]
 }
 
+export interface ProfitRecalculationScope {
+  start_date: string
+  end_date: string
+  timezone: string
+  user_id?: number
+  group_id?: number
+  multiplier: string
+}
+
+export interface ProfitRecalculationPreview {
+  id: string
+  scope: ProfitRecalculationScope
+  matched_records: number
+  revenue: number
+  old_cost: number
+  old_profit: number
+  new_cost: number
+  new_profit: number
+  cost_delta: number
+  profit_delta: number
+  unknown_cost_records: number
+  expires_at: string
+  confirmed: boolean
+  confirmed_at?: string | null
+}
+
+export async function previewProfitRecalculation(input: ProfitRecalculationScope): Promise<ProfitRecalculationPreview> {
+  const { data } = await apiClient.post<ProfitRecalculationPreview>('/admin/usage/profit-recalculations/preview', input)
+  return data
+}
+
+export async function confirmProfitRecalculation(previewId: string): Promise<ProfitRecalculationPreview> {
+  const { data } = await apiClient.post<ProfitRecalculationPreview>('/admin/usage/profit-recalculations/confirm', { preview_id: previewId })
+  return data
+}
+
 export async function getProfitAnalysis(
   filters: ProfitAnalysisFilters,
   options?: { signal?: AbortSignal }
@@ -95,5 +131,7 @@ export async function createProfitAdjustment(input: ProfitAdjustmentInput): Prom
 
 export const adminProfitAPI = {
   getProfitAnalysis,
-  createProfitAdjustment
+  createProfitAdjustment,
+  previewProfitRecalculation,
+  confirmProfitRecalculation
 }

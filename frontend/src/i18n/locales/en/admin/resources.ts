@@ -1,4 +1,7 @@
+import profitWorkbench from './profitWorkbench'
+
 export default {
+    profitWorkbench,
     scheduledTests: {
       title: 'Scheduled Tests',
       addPlan: 'Add Plan',

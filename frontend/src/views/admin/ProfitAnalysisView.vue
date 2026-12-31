@@ -12,6 +12,8 @@
         </button>
       </div>
 
+      <ProfitPageNav active="overview" />
+
       <section class="card space-y-4 p-4">
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
           <div>
@@ -99,7 +101,7 @@
           <div class="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5 dark:border-amber-900/50 dark:bg-amber-900/10">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <label class="inline-flex items-center gap-2 text-sm font-medium text-gray-800 dark:text-gray-200">
-                <input v-model="imageCostEnabled" type="checkbox" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500" :disabled="costMode === 'multiplier'" @change="loadReport" />
+                <input v-model="imageCostEnabled" type="checkbox" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500" @change="loadReport" />
                 {{ t('admin.profitAnalysis.applyImageCost') }}
               </label>
               <span class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">{{ t('admin.profitAnalysis.manualEstimate') }}</span>
@@ -107,13 +109,13 @@
             <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-[minmax(180px,1fr)_140px]">
               <div>
                 <label class="input-label">{{ t('admin.profitAnalysis.imageCostGroup') }}</label>
-                <Select v-model="imageCostGroupId" :options="imageGroupOptions" :disabled="!imageCostEnabled || costMode === 'multiplier'" @change="loadReport" />
+                <Select v-model="imageCostGroupId" :options="imageGroupOptions" :disabled="!imageCostEnabled" @change="loadReport" />
               </div>
               <div>
                 <label class="input-label">{{ t('admin.profitAnalysis.imageUnitCost') }}</label>
                 <div class="relative">
                   <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-gray-400">$</span>
-                  <input v-model.number="imageCostPerImage" type="number" min="0.000001" step="0.01" class="input pl-7" :disabled="!imageCostEnabled || costMode === 'multiplier'" @change="loadReport" />
+                  <input v-model.number="imageCostPerImage" type="number" min="0.000001" step="0.01" class="input pl-7" :disabled="!imageCostEnabled" @change="loadReport" />
                 </div>
               </div>
             </div>
@@ -129,51 +131,6 @@
           </div>
         </div>
       </section>
-
-      <details class="card p-4" data-test="calculation-settings">
-        <summary class="cursor-pointer text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.profitAnalysis.calculationSettings') }}</summary>
-        <div class="space-y-4 pt-4">
-          <div class="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label for="profit-cost-mode" class="input-label">{{ t('admin.profitAnalysis.costMethod') }}</label>
-              <select id="profit-cost-mode" v-model="costMode" class="input" data-test="profit-cost-mode">
-                <option value="system">{{ t('admin.profitAnalysis.systemCost') }}</option>
-                <option value="multiplier">{{ t('admin.profitAnalysis.multiplierCost') }}</option>
-              </select>
-            </div>
-            <div>
-              <label for="profit-cost-multiplier" class="input-label">{{ t('admin.profitAnalysis.costMultiplier') }}</label>
-              <input id="profit-cost-multiplier" v-model="costMultiplier" type="text" inputmode="decimal" class="input" maxlength="20" :disabled="costMode !== 'multiplier' || segmentedRates" data-test="profit-cost-multiplier" />
-            </div>
-          </div>
-          <template v-if="costMode === 'multiplier'">
-            <p class="text-xs leading-6 text-gray-500 dark:text-gray-400">{{ t('admin.profitAnalysis.multiplierHint') }}</p>
-            <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
-              <input v-model="segmentedRates" type="checkbox" class="rounded border-gray-300 text-primary-600" data-test="profit-segmented" />
-              {{ t('admin.profitAnalysis.segmentedRates') }}
-            </label>
-            <div v-if="segmentedRates" class="space-y-3">
-              <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.profitAnalysis.ratePeriodHint') }}</p>
-              <fieldset v-for="(rate, index) in rateSegments" :key="rate.id" class="grid gap-3 rounded-lg border border-gray-200 p-3 dark:border-dark-600 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end" data-test="profit-rate-row">
-                <div>
-                  <label :for="`rate-start-${rate.id}`" class="input-label">{{ t('admin.profitAnalysis.rateStart') }} {{ index + 1 }}</label>
-                  <input :id="`rate-start-${rate.id}`" v-model="rate.startDate" type="date" min="0001-01-01" max="9999-12-31" class="input" data-test="rate-start" />
-                </div>
-                <div>
-                  <label :for="`rate-end-${rate.id}`" class="input-label">{{ t('admin.profitAnalysis.rateEnd') }}</label>
-                  <input :id="`rate-end-${rate.id}`" v-model="rate.endDate" type="date" min="0001-01-01" max="9999-12-31" class="input" data-test="rate-end" />
-                </div>
-                <div>
-                  <label :for="`rate-multiplier-${rate.id}`" class="input-label">{{ t('admin.profitAnalysis.costMultiplier') }}</label>
-                  <input :id="`rate-multiplier-${rate.id}`" v-model="rate.multiplier" type="text" inputmode="decimal" maxlength="20" class="input" data-test="rate-multiplier" />
-                </div>
-                <button type="button" class="btn btn-secondary" :disabled="rateSegments.length === 1" data-test="remove-profit-rate" @click="rateSegments.splice(index, 1)">{{ t('admin.profitAnalysis.removeRate') }}</button>
-              </fieldset>
-              <button type="button" class="btn btn-secondary" :disabled="rateSegments.length >= 50" data-test="add-profit-rate" @click="addRateSegment">{{ t('admin.profitAnalysis.addRate') }}</button>
-            </div>
-          </template>
-        </div>
-      </details>
 
       <details class="card space-y-4 p-4" data-test="profit-internal-adjustments">
         <summary id="profit-adjustment-title" class="cursor-pointer text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.profitAnalysis.manualAdjustment') }}</summary>
@@ -220,9 +177,7 @@
         </details>
       </details>
 
-      <p v-if="calculationError" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/40 dark:bg-red-900/10 dark:text-red-300" data-test="profit-calculation-error">{{ calculationError }}</p>
-
-      <div v-if="costMode === 'system' && report?.summary.unpriced_image_requests" class="flex flex-col gap-1 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/10 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
+      <div v-if="report?.summary.unpriced_image_requests" class="flex flex-col gap-1 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/10 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
         <span>{{ t('admin.profitAnalysis.costCoverageHint') }}</span>
         <span class="font-medium tabular-nums">
           {{ t('admin.profitAnalysis.unpricedImageRequests') }} {{ report.summary.unpriced_image_requests.toLocaleString() }}
@@ -230,11 +185,11 @@
         </span>
       </div>
 
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" data-test="profit-summary">
-        <MetricCard :label="t(costMode === 'system' ? 'admin.profitAnalysis.customerAmount' : 'admin.profitAnalysis.consumption')" :value="metricMoney(displayReport?.summary.revenue)" color="green" :caption="t('admin.profitAnalysis.requests') + ' ' + (displayReport?.summary.requests ?? 0).toLocaleString()" test-id="profit-revenue" />
-        <MetricCard :label="t(costMode === 'system' ? 'admin.profitAnalysis.estimatedCost' : 'admin.profitAnalysis.cost')" :value="metricMoney(displayReport?.summary.estimated_cost)" color="amber" :caption="coverageCaption" test-id="profit-cost" />
-        <MetricCard :label="t(costMode === 'system' ? 'admin.profitAnalysis.grossProfit' : 'admin.profitAnalysis.profitAmount')" :value="metricMoney(displayReport?.summary.profit)" :color="(displayReport?.summary.profit ?? 0) >= 0 ? 'blue' : 'red'" :caption="costMode === 'system' ? t('admin.profitAnalysis.costCoverageHint') : ''" test-id="profit-value" />
-        <MetricCard :label="t(costMode === 'system' ? 'admin.profitAnalysis.margin' : 'admin.profitAnalysis.profitMargin')" :value="metricMargin" :color="(displayReport?.summary.profit ?? 0) >= 0 ? 'purple' : 'red'" :caption="costMode === 'system' ? (report?.summary.revenue ? t('admin.profitAnalysis.marginBasis') : t('admin.profitAnalysis.zeroRevenue')) : ''" test-id="profit-margin" />
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <MetricCard :label="t('admin.profitAnalysis.customerAmount')" :value="formatMoney(report?.summary.revenue ?? 0)" color="green" :caption="t('admin.profitAnalysis.requests') + ' ' + (report?.summary.requests ?? 0).toLocaleString()" />
+        <MetricCard :label="t('admin.profitAnalysis.estimatedCost')" :value="formatMoney(report?.summary.estimated_cost ?? 0)" color="amber" :caption="coverageCaption" />
+        <MetricCard :label="t('admin.profitAnalysis.grossProfit')" :value="formatMoney(report?.summary.profit ?? 0)" :color="(report?.summary.profit ?? 0) >= 0 ? 'blue' : 'red'" :caption="t('admin.profitAnalysis.costCoverageHint')" />
+        <MetricCard :label="t('admin.profitAnalysis.margin')" :value="formatPercent(report?.summary.margin ?? 0)" :color="(report?.summary.profit ?? 0) >= 0 ? 'purple' : 'red'" :caption="report?.summary.revenue ? t('admin.profitAnalysis.marginBasis') : t('admin.profitAnalysis.zeroRevenue')" />
       </div>
 
       <section class="card p-4">
@@ -270,9 +225,9 @@
                 <th class="table-head">{{ t('admin.profitAnalysis.name') }}</th>
                 <th class="table-head text-right">{{ t('admin.profitAnalysis.requests') }}</th>
                 <th class="table-head text-right">{{ t('admin.profitAnalysis.imageCount') }}</th>
-                <th class="table-head text-right">{{ t(costMode === 'system' ? 'admin.profitAnalysis.customerAmount' : 'admin.profitAnalysis.consumption') }}</th>
-                <th class="table-head text-right">{{ t(costMode === 'system' ? 'admin.profitAnalysis.estimatedCost' : 'admin.profitAnalysis.cost') }}</th>
-                <th class="table-head text-right">{{ t(costMode === 'system' ? 'admin.profitAnalysis.grossProfit' : 'admin.profitAnalysis.profitAmount') }}</th>
+                <th class="table-head text-right">{{ t('admin.profitAnalysis.customerAmount') }}</th>
+                <th class="table-head text-right">{{ t('admin.profitAnalysis.estimatedCost') }}</th>
+                <th class="table-head text-right">{{ t('admin.profitAnalysis.grossProfit') }}</th>
                 <th class="table-head text-right">{{ t('admin.profitAnalysis.margin') }}</th>
                 <th class="table-head text-right">{{ t('admin.profitAnalysis.costCoverage') }}</th>
               </tr>
@@ -289,10 +244,10 @@
                 <td class="table-cell text-right tabular-nums">{{ formatMoney(row.estimated_cost) }}</td>
                 <td class="table-cell text-right tabular-nums" :class="row.profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'">{{ formatMoney(row.profit) }}</td>
                 <td class="table-cell text-right tabular-nums">{{ formatPercent(row.margin) }}</td>
-                <td class="table-cell text-right tabular-nums">{{ costMode === 'system' ? formatPercent(row.cost_coverage) : '—' }}</td>
+                <td class="table-cell text-right tabular-nums">{{ formatPercent(row.cost_coverage) }}</td>
               </tr>
               <tr v-if="!loading && activeRows.length === 0">
-                <td colspan="8" class="px-4 py-12 text-center text-sm text-gray-500 dark:text-gray-400">{{ t(rankingAvailable ? 'admin.profitAnalysis.noData' : 'admin.profitAnalysis.segmentedRankingUnavailable') }}</td>
+                <td colspan="8" class="px-4 py-12 text-center text-sm text-gray-500 dark:text-gray-400">{{ t('admin.profitAnalysis.noData') }}</td>
               </tr>
               <tr v-if="loading">
                 <td colspan="8" class="px-4 py-12 text-center"><LoadingSpinner /></td>
@@ -306,7 +261,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { inject } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { Line } from 'vue-chartjs'
 import {
   Chart as ChartJS,
@@ -334,14 +291,15 @@ import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Icon from '@/components/icons/Icon.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Select from '@/components/common/Select.vue'
+import ProfitPageNav from '@/components/profit/ProfitPageNav.vue'
 import { useAppStore } from '@/stores/app'
 import { extractI18nErrorMessage } from '@/utils/apiError'
-import { deriveMultiplierReport, validateMultiplierRates, type MultiplierRate } from '@/utils/profitMultiplier'
 
 ChartJS.register(CategoryScale, Filler, Legend, LinearScale, LineElement, PointElement, Tooltip)
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
+const currentRoute = inject(routeLocationKey, null)
 
 type RankingTab = 'accounts' | 'users' | 'groups' | 'models'
 type RankingRow = ProfitAnalysisAccountRow | ProfitAnalysisUserRow | ProfitAnalysisGroupRow | ProfitAnalysisModelRow
@@ -364,12 +322,6 @@ const filters = reactive<{
 }>({ group_id: null, model: '', billing_type: null })
 const loading = ref(false)
 const report = ref<ProfitAnalysisReport | null>(null)
-const loadedReportContext = ref<string | null>(null)
-const costMode = ref<'system' | 'multiplier'>('system')
-const costMultiplier = ref('0.60')
-const segmentedRates = ref(false)
-let nextRateId = 0
-const rateSegments = ref<MultiplierRate[]>([{ id: `rate-${++nextRateId}`, startDate: startDate.value, endDate: endDate.value, multiplier: costMultiplier.value }])
 const groups = ref<Array<{ id: number; name: string }>>([])
 const activeTab = ref<RankingTab>('accounts')
 const imageCostEnabled = ref(false)
@@ -414,66 +366,21 @@ const rankingTabs = computed(() => [
   { key: 'models' as const, label: t('admin.profitAnalysis.modelTab') }
 ])
 
-const effectiveRates = computed<MultiplierRate[]>(() => segmentedRates.value ? rateSegments.value : [{ id: 'uniform', startDate: startDate.value, endDate: endDate.value, multiplier: costMultiplier.value }])
-const calculation = computed(() => {
-  if (costMode.value === 'system') return { report: report.value, rankingAvailable: true, error: null }
-  const validation = validateMultiplierRates(effectiveRates.value, startDate.value, endDate.value)
-  if (validation) return { report: null, rankingAvailable: !segmentedRates.value, error: validation }
-  if (loading.value || !report.value || loadedReportContext.value !== JSON.stringify(buildFilters())) return { report: null, rankingAvailable: !segmentedRates.value, error: null }
-  try {
-    return { ...deriveMultiplierReport(report.value, effectiveRates.value), error: null }
-  } catch (error) {
-    const code = error instanceof Error ? error.message : 'amount'
-    return { report: null, rankingAvailable: !segmentedRates.value, error: code }
-  }
-})
-const displayReport = computed(() => calculation.value.report)
-const rankingAvailable = computed(() => calculation.value.rankingAvailable)
-const calculationError = computed(() => {
-  const code = calculation.value.error
-  if (!code) return ''
-  const keys: Record<string, string> = {
-    date: 'admin.profitAnalysis.invalidRateDate', rate: 'admin.profitAnalysis.invalidCostMultiplier',
-    overlap: 'admin.profitAnalysis.overlappingRates', gap: 'admin.profitAnalysis.missingRatePeriod', amount: 'admin.profitAnalysis.invalidCalculatedAmount'
-  }
-  return t(keys[code] ?? 'admin.profitAnalysis.invalidCalculatedAmount')
-})
-const activeRows = computed<RankingRow[]>(() => displayReport.value?.[activeTab.value] ?? [])
+const activeRows = computed<RankingRow[]>(() => report.value?.[activeTab.value] ?? [])
 const coverageCaption = computed(() => {
-  if (costMode.value === 'multiplier') return ''
   const coverage = report.value?.summary.cost_coverage ?? 0
   return `${t('admin.profitAnalysis.costCoverage')} ${formatPercent(coverage)}`
 })
 const formatRange = computed(() => `${startDate.value} — ${endDate.value}`)
-const metricMargin = computed(() => {
-  if (costMode.value === 'multiplier' && (!displayReport.value || !displayReport.value.summary.revenue)) return '—'
-  return formatPercent(displayReport.value?.summary.margin ?? 0)
-})
-
-watch(() => [startDate.value, endDate.value, filters.user_id, filters.account_id, filters.group_id, filters.model, filters.billing_type], () => {
-  rateSegments.value = [{ id: `rate-${++nextRateId}`, startDate: startDate.value, endDate: endDate.value, multiplier: costMultiplier.value }]
-})
-
-watch(() => [filters.user_id, filters.account_id, filters.group_id, filters.model.trim(), filters.billing_type], () => {
-  if (costMode.value === 'multiplier') {
-    costMode.value = 'system'
-    costMultiplier.value = ''
-  }
-})
-
-function addRateSegment() {
-  if (rateSegments.value.length >= 50) return
-  rateSegments.value.push({ id: `rate-${++nextRateId}`, startDate: '', endDate: '', multiplier: costMultiplier.value })
-}
 
 const chartData = computed(() => {
-  const daily = displayReport.value?.daily ?? []
+  const daily = report.value?.daily ?? []
   if (!daily.length) return null
   return {
     labels: daily.map((point) => point.date),
     datasets: [
       {
-        label: t(costMode.value === 'system' ? 'admin.profitAnalysis.revenue' : 'admin.profitAnalysis.consumption'),
+        label: t('admin.profitAnalysis.revenue'),
         data: daily.map((point) => point.revenue),
         borderColor: '#10b981',
         backgroundColor: 'rgba(16, 185, 129, 0.1)',
@@ -482,7 +389,7 @@ const chartData = computed(() => {
         pointRadius: 2
       },
       {
-        label: t(costMode.value === 'system' ? 'admin.profitAnalysis.estimatedCost' : 'admin.profitAnalysis.cost'),
+        label: t('admin.profitAnalysis.estimatedCost'),
         data: daily.map((point) => point.estimated_cost),
         borderColor: '#f59e0b',
         backgroundColor: 'rgba(245, 158, 11, 0.08)',
@@ -491,7 +398,7 @@ const chartData = computed(() => {
         pointRadius: 2
       },
       {
-        label: t(costMode.value === 'system' ? 'admin.profitAnalysis.profit' : 'admin.profitAnalysis.profitAmount'),
+        label: t('admin.profitAnalysis.profit'),
         data: daily.map((point) => point.profit),
         borderColor: '#6366f1',
         backgroundColor: 'rgba(99, 102, 241, 0.08)',
@@ -531,8 +438,7 @@ const MetricCard = defineComponent({
     label: { type: String, required: true },
     value: { type: String, required: true },
     caption: { type: String, required: true },
-    color: { type: String, required: true },
-    testId: { type: String, default: undefined }
+    color: { type: String, required: true }
   },
   setup(props) {
     const colors: Record<string, string> = {
@@ -546,7 +452,7 @@ const MetricCard = defineComponent({
       h('div', { class: ['rounded-lg p-2', colors[props.color] ?? colors.blue] }, [h(Icon, { name: 'chart', size: 'md' })]),
       h('div', { class: 'min-w-0' }, [
         h('p', { class: 'text-xs font-medium text-gray-500 dark:text-gray-400' }, props.label),
-        h('p', { class: 'mt-1 truncate text-xl font-semibold tabular-nums text-gray-900 dark:text-white', 'data-test': props.testId }, props.value),
+        h('p', { class: 'mt-1 truncate text-xl font-semibold tabular-nums text-gray-900 dark:text-white' }, props.value),
         h('p', { class: 'mt-1 truncate text-xs text-gray-500 dark:text-gray-400' }, props.caption)
       ])
     ])
@@ -555,11 +461,6 @@ const MetricCard = defineComponent({
 
 function formatMoney(value: number): string {
   return new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 }).format(value)
-}
-
-function metricMoney(value: number | undefined): string {
-  if (costMode.value === 'multiplier' && !displayReport.value) return '—'
-  return formatMoney(value ?? 0)
 }
 
 function formatPercent(value: number): string {
@@ -628,21 +529,13 @@ async function loadReport() {
   const controller = new AbortController()
   activeController = controller
   const sequence = ++requestSequence
-  const params = buildFilters()
-  const context = JSON.stringify(params)
   loading.value = true
   try {
-    const response = await adminProfitAPI.getProfitAnalysis(params, { signal: controller.signal })
-    if (sequence === requestSequence) {
-      report.value = response
-      loadedReportContext.value = context
-    }
+    const response = await adminProfitAPI.getProfitAnalysis(buildFilters(), { signal: controller.signal })
+    if (sequence === requestSequence) report.value = response
   } catch (error: unknown) {
     if (controller.signal.aborted) return
-    if (sequence === requestSequence) {
-      report.value = null
-      loadedReportContext.value = null
-    }
+    if (sequence === requestSequence) report.value = null
     appStore.showError(extractI18nErrorMessage(error, t, 'admin.profitAnalysis', t('admin.profitAnalysis.failedToLoad')))
   } finally {
     if (sequence === requestSequence) loading.value = false
@@ -768,6 +661,22 @@ function drillDown(row: RankingRow) {
 }
 
 onMounted(async () => {
+  // Links from a confirmed scoped recalculation reopen the same report scope.
+  const query = currentRoute?.query ?? Object.fromEntries(new URLSearchParams(window.location.search))
+  const queryValue = (key: string) => typeof query[key] === 'string' ? query[key] as string : ''
+  const isDate = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < '0001-01-01') return false
+    const parsed = new Date(`${value}T00:00:00Z`)
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+  }
+  if (isDate(queryValue('start_date')) && isDate(queryValue('end_date')) && queryValue('start_date') <= queryValue('end_date')) {
+    startDate.value = queryValue('start_date')
+    endDate.value = queryValue('end_date')
+  }
+  const entityID = (key: string) => /^\d+$/.test(queryValue(key)) && Number.isSafeInteger(Number(queryValue(key))) && Number(queryValue(key)) > 0 ? Number(queryValue(key)) : undefined
+  filters.user_id = entityID('user_id')
+  filters.group_id = entityID('group_id') ?? null
+  if (filters.user_id) userSearch.value = `#${filters.user_id}`
   await loadGroups()
   if (disposed) return
   await loadReport()
