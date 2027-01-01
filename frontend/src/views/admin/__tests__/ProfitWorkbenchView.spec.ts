@@ -16,7 +16,7 @@ const dialogStub = { name: 'BaseDialog', props: ['show', 'title'], emits: ['clos
 const wrappers: VueWrapper[] = []
 const scope = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', group_id: 31 }
 function detail(id: number, changes: Partial<ProfitRecalculationGroup> = {}): ProfitRecalculationGroup {
-  return { group_key: `${id + 10}:31`, user_id: id + 10, user_email: `customer-${id + 10}@example.test`, group_id: 31, group_name: 'Group A', request_count: id === 1 ? 45 : 1001, first_created_at: '2026-12-01T12:00:00Z', last_created_at: '2026-12-02T12:00:00Z', revenue: id === 1 ? 400 : 600, revenue_exact: id === 1 ? '400' : '600', cost: id === 1 ? 140 : 210, profit: id === 1 ? 260 : 390, cost_known: true, upstream_base_cost: id === 1 ? 140 : 210, upstream_base_cost_exact: id === 1 ? '140' : '210', upstream_base_known: true, upstream_multiplier_min: '0.5', upstream_multiplier_max: '0.5', upstream_multiplier_count: 1, upstream_multiplier_missing_records: 0, upstream_rate_source: 'declared', upstream_observed_at: '2026-12-02T10:00:00Z', ...changes }
+  return { group_key: `${id + 10}:31`, user_id: id + 10, user_email: `customer-${id + 10}@example.test`, group_id: 31, group_name: 'Group A', request_count: id === 1 ? 45 : 1001, first_created_at: '2026-12-01T12:00:00Z', last_created_at: '2026-12-02T12:00:00Z', revenue: id === 1 ? 400 : 600, revenue_exact: id === 1 ? '400' : '600', cost: id === 1 ? 140 : 210, profit: id === 1 ? 260 : 390, cost_known: true, upstream_base_cost: id === 1 ? 140 : 210, upstream_base_cost_exact: id === 1 ? '140' : '210', upstream_base_known: true, upstream_multiplier_min: '0.8', upstream_multiplier_max: '0.8', upstream_multiplier_count: 1, upstream_multiplier_missing_records: 0, upstream_rate_source: 'account', upstream_observed_at: '2026-12-02T10:00:00Z', ...changes }
 }
 function details(changes: Partial<ProfitRecalculationGroups> = {}): ProfitRecalculationGroups { return { items: [detail(1), detail(2)], total: 2, page: 1, page_size: 20, ...changes } }
 function preview(input: ProfitRecalculationScope, changes: Partial<ProfitRecalculationPreview> = {}): ProfitRecalculationPreview {
@@ -72,22 +72,32 @@ describe('customer/group profit workbench', () => {
   it.each(['recalculate', 'reference'] as const)('shows a read-only previous multiplier beside the new rate in %s mode', async mode => {
     const wrapper = await ready(mode)
     const previous = row(wrapper, 1).get('[data-test="old-multiplier"]')
-    expect(previous.text()).toBe('0.500000×')
+    expect(previous.text()).toBe('0.800000×')
     expect(previous.element.parentElement?.getAttribute('title')).toContain('admin.profitWorkbench.oldMultiplierHint')
+    expect(previous.element.parentElement?.getAttribute('title')).not.toContain('upstreamObservedAt')
+    expect(previous.element.parentElement?.getAttribute('title')).not.toContain('2026')
+    expect(row(wrapper, 1).get('[data-test="upstream-rate-source"]').text()).toBe('admin.profitWorkbench.upstreamRateAccount')
     expect(previous.find('input').exists()).toBe(false)
     expect(wrapper.findAll('th').map(th => th.text())).toContain('admin.profitWorkbench.newMultiplier')
     await rate(wrapper, 1, '0.6')
-    expect(previous.text()).toBe('0.500000×')
+    expect(previous.text()).toBe('0.800000×')
     expect(row(wrapper, 1).get('[data-test="row-new-cost"]').text()).toContain('84.0000')
     expect(confirmProfitRecalculation).not.toHaveBeenCalled()
   })
-  it('does not infer upstream declarations from known costs or customer consumption', async () => {
+  it('shows saved default or zero account settings without depending on probe timestamps', async () => {
+    getProfitRecalculationGroups.mockResolvedValueOnce(details({ items: [detail(1, { upstream_multiplier_min: '1', upstream_multiplier_max: '1', upstream_observed_at: null }), detail(2, { upstream_multiplier_min: '0', upstream_multiplier_max: '0', upstream_observed_at: null })] }))
+    const wrapper = await ready()
+    expect(wrapper.findAll('[data-test="old-multiplier"]').map(cell => cell.text())).toEqual(['1.000000×', '0.000000×'])
+    expect(wrapper.findAll('[data-test="upstream-rate-source"]').map(cell => cell.text())).toEqual(['admin.profitWorkbench.upstreamRateAccount', 'admin.profitWorkbench.upstreamRateAccount'])
+    expect(previewProfitRecalculation).not.toHaveBeenCalled()
+  })
+  it('does not infer missing account rates from known costs or customer consumption', async () => {
     getProfitRecalculationGroups.mockResolvedValueOnce(details({ items: [detail(1, { upstream_rate_source: 'unknown', upstream_multiplier_min: null, upstream_multiplier_max: null, upstream_multiplier_count: 0, upstream_multiplier_missing_records: 45 }), detail(2, { upstream_rate_source: 'unknown', upstream_multiplier_min: null, upstream_multiplier_max: null, upstream_multiplier_count: 0, upstream_multiplier_missing_records: 1001 })] }))
     const wrapper = await ready()
     expect(wrapper.findAll('[data-test="old-multiplier"]').map(cell => cell.text())).toEqual(['—', '—'])
     expect(previewProfitRecalculation).not.toHaveBeenCalled()
   })
-  it('shows multiple genuine upstream declarations as a range and identifies missing declarations', async () => {
+  it('shows multiple saved account rates as a range and identifies missing account data', async () => {
     getProfitRecalculationGroups.mockResolvedValueOnce(details({ items: [detail(1, { upstream_multiplier_min: '0.5', upstream_multiplier_max: '0.8', upstream_multiplier_count: 2, upstream_multiplier_missing_records: 3, upstream_rate_source: 'mixed' })], total: 1 }))
     const wrapper = await ready()
     expect(row(wrapper, 1).get('[data-test="old-multiplier"]').text()).toBe('0.500000–0.800000×')
@@ -105,7 +115,7 @@ describe('customer/group profit workbench', () => {
     expect(wrapper.get('[role="alert"]').text()).toContain('unknownUpstreamBase')
     expect(previewProfitRecalculation).not.toHaveBeenCalled(); expect(confirmProfitRecalculation).not.toHaveBeenCalled()
   })
-  it('uses an entered upstream multiplier with a known base even if no declaration is available', async () => {
+  it('uses an entered account multiplier with a known base even if original account data is unavailable', async () => {
     getProfitRecalculationGroups.mockResolvedValueOnce(details({ items: [detail(1, { upstream_rate_source: 'unknown', upstream_multiplier_min: null, upstream_multiplier_max: null, upstream_multiplier_count: 0 })], total: 1 }))
     const wrapper = await ready('reference'); await rate(wrapper, 1, '2'); await calculate(wrapper)
     expect(row(wrapper, 1).get('[data-test="old-multiplier"]').text()).toBe('—')
@@ -126,7 +136,7 @@ describe('customer/group profit workbench', () => {
     await confirm(wrapper)
     expect(row(wrapper, 1).get('[data-test="old-multiplier"]').text()).toBe('1.200000×')
     expect(row(wrapper, 1).get('[data-test="upstream-rate-source"]').text()).toContain('upstreamRateCorrected')
-    expect(row(wrapper, 2).get('[data-test="old-multiplier"]').text()).toBe('0.500000×')
+    expect(row(wrapper, 2).get('[data-test="old-multiplier"]').text()).toBe('0.800000×')
   })
   it('previews separately rated selected rows and does not send a scope-wide multiplier', async () => {
     const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await rate(wrapper, 2, '0.8'); await calculate(wrapper)
@@ -193,7 +203,7 @@ describe('customer/group profit workbench', () => {
     expect(getProfitRecalculationGroups).toHaveBeenCalledTimes(2); expect(getProfitAnalysis).not.toHaveBeenCalled()
     expect(row(wrapper, 1).get('[data-test="old-cost"]').text()).toContain('70.0000')
     expect(row(wrapper, 1).get('[data-test="old-multiplier"]').text()).toBe('0.500000×')
-    expect(row(wrapper, 2).get('[data-test="old-multiplier"]').text()).toBe('0.500000×')
+    expect(row(wrapper, 2).get('[data-test="old-multiplier"]').text()).toBe('0.800000×')
     expect(row(wrapper, 1).get('[data-test="upstream-rate-source"]').text()).toBe('admin.profitWorkbench.upstreamRateCorrected')
     expect(row(wrapper, 2).get('[data-test="old-cost"]').text()).toContain('210.0000')
     expect(row(wrapper, 1).get<HTMLInputElement>('[data-test="row-multiplier"]').element.value).toBe('')

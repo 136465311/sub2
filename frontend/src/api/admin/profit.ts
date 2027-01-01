@@ -121,7 +121,7 @@ export interface ProfitRecalculationGroup {
   upstream_multiplier_max?: string | null
   upstream_multiplier_count?: number
   upstream_multiplier_missing_records?: number
-  upstream_rate_source?: 'declared' | 'override' | 'mixed' | 'unknown'
+  upstream_rate_source?: 'account' | 'override' | 'mixed' | 'unknown'
   upstream_observed_at?: string | null
 }
 

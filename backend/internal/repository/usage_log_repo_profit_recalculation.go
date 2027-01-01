@@ -93,7 +93,7 @@ func loadProfitRecalculationItems(ctx context.Context, q sqlExecutor, input usag
 	if input.Scope.RateBasis == "upstream" {
 		columns += `,ul.account_id,COALESCE(ul.account_stats_cost,ul.total_cost)::text,
 		 NOT (COALESCE(NULLIF(ul.billing_mode,''),CASE WHEN ul.image_count>0 THEN 'image' ELSE 'token' END)='image' AND ul.account_stats_cost IS NULL),
-		 pc.upstream_multiplier::text,a.extra->'upstream_billing_probe'`
+		 pc.upstream_multiplier::text,a.rate_multiplier::text,(a.id IS NOT NULL)`
 		join += ` LEFT JOIN accounts a ON a.id=ul.account_id `
 	}
 	query := columns + join + buildWhere(conditions) + ` ORDER BY ul.id LIMIT 50001`
@@ -110,9 +110,10 @@ func loadProfitRecalculationItems(ctx context.Context, q sqlExecutor, input usag
 		var item profitRecalculationItem
 		values := []any{&item.ID, &item.UserID, &item.GroupID, &item.CreatedAt, &item.Revenue, &item.OldCost, &item.OldCostKnown, &item.OldOverrideCost, &item.OldBatchID}
 		var oldUpstream sql.NullString
-		var declaration []byte
+		var configured sql.NullString
+		var accountExists bool
 		if input.Scope.RateBasis == "upstream" {
-			values = append(values, &item.UpstreamAccountID, &item.UpstreamBaseCost, &item.UpstreamBaseKnown, &oldUpstream, &declaration)
+			values = append(values, &item.UpstreamAccountID, &item.UpstreamBaseCost, &item.UpstreamBaseKnown, &oldUpstream, &configured, &accountExists)
 		}
 		if err := rows.Scan(values...); err != nil {
 			return nil, err
@@ -121,7 +122,7 @@ func loadProfitRecalculationItems(ctx context.Context, q sqlExecutor, input usag
 			item.OldOverrideUpstreamMultiplier = nullableProfitString(oldUpstream)
 			item.OldUpstreamMultiplier = nullableProfitString(oldUpstream)
 			if item.OldUpstreamMultiplier == nil {
-				item.OldUpstreamMultiplier, _ = declaredProfitUpstreamMultiplier(declaration, time.Now().UTC())
+				item.OldUpstreamMultiplier = configuredProfitUpstreamMultiplier(configured, accountExists)
 			}
 		}
 		items = append(items, item)

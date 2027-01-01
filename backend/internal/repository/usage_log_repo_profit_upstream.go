@@ -3,59 +3,33 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/shopspring/decimal"
 )
 
-// A declaration is current probe data, not a historical per-request snapshot.
-// In particular account_rate_multiplier is a configured request-time value and
-// must never be silently presented as an upstream declaration.
-func declaredProfitUpstreamMultiplier(raw []byte, now time.Time) (*string, *time.Time) {
-	var snapshot struct {
-		Status     string     `json:"status"`
-		ReceivedAt *time.Time `json:"received_at"`
-		FreshUntil *time.Time `json:"fresh_until"`
-		Data       struct {
-			Object        string          `json:"object"`
-			SchemaVersion int             `json:"schema_version"`
-			BillingScope  string          `json:"billing_scope"`
-			Resolved      json.RawMessage `json:"resolved_rate_multiplier"`
-			ObservedAt    *time.Time      `json:"observed_at"`
-		} `json:"data"`
+// Read the setting saved by account creation/editing or the existing sync flow.
+// Probe data, request-time snapshots and cost/revenue ratios are not this setting.
+func configuredProfitUpstreamMultiplier(raw sql.NullString, accountExists bool) *string {
+	if !accountExists {
+		return nil
 	}
-	if json.Unmarshal(raw, &snapshot) != nil || snapshot.Status != "ok" || snapshot.ReceivedAt == nil || snapshot.FreshUntil == nil ||
-		snapshot.ReceivedAt.After(now.Add(time.Minute)) || !snapshot.FreshUntil.After(now) || !snapshot.FreshUntil.After(*snapshot.ReceivedAt) {
-		return nil, nil
+	if !raw.Valid {
+		// Match Account.BillingRateMultiplier's default for an unset account rate.
+		value := "1"
+		return &value
 	}
-	if snapshot.Data.Object != "sub2api.key_billing" || snapshot.Data.SchemaVersion != 1 || snapshot.Data.BillingScope != "token" {
-		return nil, nil
+	if len(raw.String) == 0 || len(raw.String) > 80 {
+		return nil
 	}
-	text := string(snapshot.Data.Resolved)
-	// Only a JSON number is a declaration; numeric-looking strings are not.
-	if len(text) == 0 || len(text) > 80 || text[0] == '"' || text == "null" {
-		return nil, nil
-	}
-	numeric, err := strconv.ParseFloat(text, 64)
-	if err != nil || math.IsNaN(numeric) || math.IsInf(numeric, 0) || numeric < 0 || numeric > 1000000 {
-		return nil, nil
-	}
-	rate, err := decimal.NewFromString(text)
+	rate, err := decimal.NewFromString(raw.String)
 	if err != nil || rate.Exponent() < -40 || rate.Exponent() > 6 || rate.IsNegative() || rate.GreaterThan(decimal.NewFromInt(1000000)) {
-		return nil, nil
+		return nil
 	}
 	value := rate.String()
-	observed := snapshot.ReceivedAt.UTC()
-	if snapshot.Data.ObservedAt != nil && !snapshot.Data.ObservedAt.After(now.Add(time.Minute)) {
-		observed = snapshot.Data.ObservedAt.UTC()
-	}
-	return &value, &observed
+	return &value
 }
 
 func nullableProfitString(value sql.NullString) *string {
@@ -67,8 +41,8 @@ func nullableProfitString(value sql.NullString) *string {
 }
 
 // Read only the rate buckets for the already-paged pairs, in the same database
-// snapshot as their totals. JSON is decoded in Go rather than casting untrusted
-// JSON strings to timestamps/numbers inside a SQL query.
+// snapshot as their totals. This reads saved account settings only, without any
+// upstream probe or network dependency.
 func loadProfitGroupUpstreamRates(ctx context.Context, q sqlExecutor, input usagestats.ProfitRecalculationInput, result *usagestats.ProfitRecalculationGroups) error {
 	if len(result.Items) == 0 {
 		return nil
@@ -84,25 +58,25 @@ func loadProfitGroupUpstreamRates(ctx context.Context, q sqlExecutor, input usag
 		args = append(args, item.UserID, item.GroupID)
 	}
 	conditions = append(conditions, "("+strings.Join(pairs, " OR ")+")")
-	rows, err := q.QueryContext(ctx, `SELECT ul.user_id,ul.group_id,pc.upstream_multiplier::text,a.extra->'upstream_billing_probe',COUNT(*)
+	rows, err := q.QueryContext(ctx, `SELECT ul.user_id,ul.group_id,pc.upstream_multiplier::text,a.rate_multiplier::text,(a.id IS NOT NULL),COUNT(*)
 	 FROM usage_logs ul LEFT JOIN usage_profit_costs pc ON pc.usage_log_id=ul.id LEFT JOIN accounts a ON a.id=ul.account_id `+buildWhere(conditions)+`
-	 GROUP BY ul.user_id,ul.group_id,pc.upstream_multiplier,a.extra->'upstream_billing_probe'`, args...)
+	 GROUP BY ul.user_id,ul.group_id,pc.upstream_multiplier,a.rate_multiplier,(a.id IS NOT NULL)`, args...)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	type rates struct {
-		values             map[string]decimal.Decimal
-		declared, override bool
+		values            map[string]decimal.Decimal
+		account, override bool
 	}
 	buckets := make(map[string]*rates)
-	now := time.Now().UTC()
 	for rows.Next() {
 		var user, count int64
 		var group sql.NullInt64
 		var override sql.NullString
-		var raw []byte
-		if err := rows.Scan(&user, &group, &override, &raw, &count); err != nil {
+		var configured sql.NullString
+		var accountExists bool
+		if err := rows.Scan(&user, &group, &override, &configured, &accountExists, &count); err != nil {
 			return err
 		}
 		var groupID *int64
@@ -121,7 +95,6 @@ func loadProfitGroupUpstreamRates(ctx context.Context, q sqlExecutor, input usag
 			buckets[key] = set
 		}
 		var value *string
-		var observed *time.Time
 		if override.Valid {
 			if rate, err := parseProfitRecalculationRate(override.String); err == nil {
 				text := rate.String()
@@ -129,9 +102,9 @@ func loadProfitGroupUpstreamRates(ctx context.Context, q sqlExecutor, input usag
 				set.override = true
 			}
 		} else {
-			value, observed = declaredProfitUpstreamMultiplier(raw, now)
+			value = configuredProfitUpstreamMultiplier(configured, accountExists)
 			if value != nil {
-				set.declared = true
+				set.account = true
 			}
 		}
 		if value == nil {
@@ -140,9 +113,6 @@ func loadProfitGroupUpstreamRates(ctx context.Context, q sqlExecutor, input usag
 		}
 		rate, _ := decimal.NewFromString(*value)
 		set.values[rate.String()] = rate
-		if observed != nil && (item.UpstreamObservedAt == nil || observed.After(*item.UpstreamObservedAt)) {
-			item.UpstreamObservedAt = observed
-		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -150,6 +120,7 @@ func loadProfitGroupUpstreamRates(ctx context.Context, q sqlExecutor, input usag
 	for i := range result.Items {
 		item := &result.Items[i]
 		item.UpstreamRateSource = "unknown"
+		item.UpstreamObservedAt = nil
 		set := buckets[item.GroupKey]
 		if set == nil || len(set.values) == 0 {
 			continue
@@ -168,12 +139,12 @@ func loadProfitGroupUpstreamRates(ctx context.Context, q sqlExecutor, input usag
 		lo, hi := min.String(), max.String()
 		item.UpstreamMultiplierMin, item.UpstreamMultiplierMax = &lo, &hi
 		item.UpstreamMultiplierCount = int64(len(set.values))
-		if set.declared && set.override {
+		if set.account && set.override {
 			item.UpstreamRateSource = "mixed"
 		} else if set.override {
 			item.UpstreamRateSource = "override"
 		} else {
-			item.UpstreamRateSource = "declared"
+			item.UpstreamRateSource = "account"
 		}
 	}
 	return nil

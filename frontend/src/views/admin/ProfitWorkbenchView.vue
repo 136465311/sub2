@@ -72,7 +72,7 @@
                 <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" data-test="old-cost">{{ row.cost_known ? money(row.cost) : '—' }}</td>
                 <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" data-test="old-profit">{{ row.cost_known ? money(row.profit) : '—' }}</td>
                 <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :title="t('admin.profitWorkbench.upstreamBaseHint')" data-test="upstream-base">{{ row.upstream_base_known ? money(row.upstream_base_cost!) : '—' }}</td>
-                <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :title="upstreamRateHint(row)">
+                <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :title="t('admin.profitWorkbench.oldMultiplierHint')">
                   <span data-test="old-multiplier">{{ originalProfitGroupMultiplier(row) === null ? '—' : `${originalProfitGroupMultiplier(row)}×` }}</span>
                   <p class="mt-1 text-xs text-gray-500 dark:text-gray-400" data-test="upstream-rate-source">{{ upstreamRateSource(row) }}</p>
                   <p v-if="(row.upstream_multiplier_count ?? 0) > 1" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-test="multiple-upstream-rates">{{ t('admin.profitWorkbench.multipleUpstreamRates') }}</p>
@@ -249,8 +249,7 @@ watch(scopeKey, () => {
 function money(value: number) { return new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6 }).format(value) }
 function rowDate(value: string) { const date = new Date(value); return Number.isFinite(date.getTime()) ? date.toLocaleString(locale.value) : value }
 function groupLabel(row: ProfitRecalculationGroup) { return `${row.user_email || `#${row.user_id}`} / ${row.group_name || (row.group_id ? `#${row.group_id}` : t('admin.profitWorkbench.ungrouped'))}` }
-function upstreamRateSource(row: ProfitRecalculationGroup) { return t(`admin.profitWorkbench.${row.upstream_rate_source === 'override' ? 'upstreamRateCorrected' : row.upstream_rate_source === 'declared' ? 'upstreamRateDeclared' : row.upstream_rate_source === 'mixed' ? 'upstreamRateMixed' : 'upstreamRateUnknown'}`) }
-function upstreamRateHint(row: ProfitRecalculationGroup) { return [t('admin.profitWorkbench.oldMultiplierHint'), row.upstream_observed_at ? `${t('admin.profitWorkbench.upstreamObservedAt')} ${rowDate(row.upstream_observed_at)}` : ''].filter(Boolean).join('\n') }
+function upstreamRateSource(row: ProfitRecalculationGroup) { return t(`admin.profitWorkbench.${row.upstream_rate_source === 'override' ? 'upstreamRateCorrected' : row.upstream_rate_source === 'account' ? 'upstreamRateAccount' : row.upstream_rate_source === 'mixed' ? 'upstreamRateMixed' : 'upstreamRateUnknown'}`) }
 function selectedGroupLabel(userId: number, groupId: number | null) { const row = rows.value.find(item => item.group_key === profitGroupKey(userId, groupId)); return row ? groupLabel(row) : `#${userId} / ${groupId === null ? t('admin.profitWorkbench.ungrouped') : `#${groupId}`}` }
 function validDate(value: string) { if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < '0001-01-01') return false; const date = new Date(`${value}T00:00:00Z`); return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value }
 function validMultiplier(value: string) { const raw = value.trim(); return /^\d+(?:\.\d{1,6})?$/.test(raw) && raw.length <= 20 && Number.isFinite(Number(raw)) && Number(raw) <= 1000000 }

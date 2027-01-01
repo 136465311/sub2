@@ -2,15 +2,19 @@ import { describe, expect, it } from 'vitest'
 import type { ProfitRecalculationGroup } from '@/api/admin/profit'
 import { calculateProfitGroups, originalProfitGroupMultiplier, profitGroupKey } from '../profitGroupCalculation'
 
-const row = (userId: number, groupId: number | null, revenue: number, changes: Partial<ProfitRecalculationGroup> = {}): ProfitRecalculationGroup => ({ group_key: profitGroupKey(userId, groupId), user_id: userId, user_email: 'a@example.test', group_id: groupId, group_name: 'A', request_count: 45, first_created_at: '2026-12-01T00:00:00Z', last_created_at: '2026-12-02T00:00:00Z', revenue, revenue_exact: String(revenue), cost: revenue * 0.35, profit: revenue * 0.65, cost_known: true, upstream_base_cost: revenue * 0.35, upstream_base_cost_exact: String(revenue * 0.35), upstream_base_known: true, upstream_multiplier_min: '0.5', upstream_multiplier_max: '0.5', upstream_multiplier_count: 1, upstream_multiplier_missing_records: 0, upstream_rate_source: 'declared', upstream_observed_at: '2026-12-02T00:00:00Z', ...changes })
+const row = (userId: number, groupId: number | null, revenue: number, changes: Partial<ProfitRecalculationGroup> = {}): ProfitRecalculationGroup => ({ group_key: profitGroupKey(userId, groupId), user_id: userId, user_email: 'a@example.test', group_id: groupId, group_name: 'A', request_count: 45, first_created_at: '2026-12-01T00:00:00Z', last_created_at: '2026-12-02T00:00:00Z', revenue, revenue_exact: String(revenue), cost: revenue * 0.35, profit: revenue * 0.65, cost_known: true, upstream_base_cost: revenue * 0.35, upstream_base_cost_exact: String(revenue * 0.35), upstream_base_known: true, upstream_multiplier_min: '0.8', upstream_multiplier_max: '0.8', upstream_multiplier_count: 1, upstream_multiplier_missing_records: 0, upstream_rate_source: 'account', upstream_observed_at: '2026-12-02T00:00:00Z', ...changes })
 
 describe('upstream-priced customer/group totals', () => {
-  it('displays the actual declaration instead of dividing old cost by customer consumption', () => {
-    expect(originalProfitGroupMultiplier(row(11, 31, 1000))).toBe('0.500000')
-    expect(originalProfitGroupMultiplier(row(11, 31, 1000, { cost: 680 }))).toBe('0.500000')
-    expect(originalProfitGroupMultiplier(row(11, 31, 0, { cost_known: false }))).toBe('0.500000')
+  it('displays the saved account multiplier instead of deriving a rate from cost or consumption', () => {
+    expect(originalProfitGroupMultiplier(row(11, 31, 1000))).toBe('0.800000')
+    expect(originalProfitGroupMultiplier(row(11, 31, 1000, { cost: 680 }))).toBe('0.800000')
+    expect(originalProfitGroupMultiplier(row(11, 31, 0, { cost_known: false }))).toBe('0.800000')
   })
-  it('displays persisted corrections and genuine multiple rates without averaging', () => {
+  it('accepts saved default and zero account rates without probe freshness data', () => {
+    expect(originalProfitGroupMultiplier(row(11, 31, 1000, { upstream_observed_at: null, upstream_multiplier_min: '1', upstream_multiplier_max: '1' }))).toBe('1.000000')
+    expect(originalProfitGroupMultiplier(row(11, 31, 1000, { upstream_observed_at: null, upstream_multiplier_min: '0', upstream_multiplier_max: '0' }))).toBe('0.000000')
+  })
+  it('displays persisted corrections and multiple saved account rates without averaging', () => {
     expect(originalProfitGroupMultiplier(row(11, 31, 100, { upstream_rate_source: 'override', upstream_multiplier_min: '1.2', upstream_multiplier_max: '1.2' }))).toBe('1.200000')
     expect(originalProfitGroupMultiplier(row(11, 31, 100, { upstream_rate_source: 'mixed', upstream_multiplier_count: 2, upstream_multiplier_min: '0.5', upstream_multiplier_max: '0.8' }))).toBe('0.500000–0.800000')
     expect(originalProfitGroupMultiplier(row(11, 31, 100, { upstream_multiplier_min: '0', upstream_multiplier_max: '0' }))).toBe('0.000000')
@@ -20,7 +24,7 @@ describe('upstream-priced customer/group totals', () => {
     { upstream_multiplier_min: null }, { upstream_multiplier_max: null },
     { upstream_multiplier_min: '-1' }, { upstream_multiplier_max: 'Infinity' },
     { upstream_multiplier_max: '1000001' }, { upstream_multiplier_min: '0.8', upstream_multiplier_max: '0.5' }
-  ])('does not invent a declaration for absent or malformed source data %j', changes => {
+  ])('does not invent an account multiplier for absent or malformed source data %j', changes => {
     expect(originalProfitGroupMultiplier(row(11, 31, 100, changes))).toBeNull()
   })
   it('uses the historical upstream pricing base instead of customer consumption', () => {
@@ -40,7 +44,7 @@ describe('upstream-priced customer/group totals', () => {
     expect(calculateProfitGroups([row(11, 31, 100)], { '11:31': '0' })).toMatchObject({ valid: true, cost: 0, profit: 100 })
     expect(calculateProfitGroups([row(11, 31, 100)], { '11:31': '4' })).toMatchObject({ valid: true, cost: 140, profit: -40 })
   })
-  it('does not require a declaration or previously known cost when the historical base is known', () => {
+  it('does not require an original account multiplier or previously known cost when the historical base is known', () => {
     expect(calculateProfitGroups([row(11, 31, 1000, { cost_known: false, upstream_rate_source: 'unknown', upstream_multiplier_min: null, upstream_multiplier_max: null, upstream_multiplier_count: 0 })], { '11:31': '2' })).toMatchObject({ valid: true, cost: 700, profit: 300 })
   })
   it.each([

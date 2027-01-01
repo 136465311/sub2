@@ -43,7 +43,7 @@ func newProfitRecalculationPostgresFixture(t *testing.T) *sql.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.Exec(`
 		CREATE TABLE users (id BIGINT PRIMARY KEY, email TEXT NOT NULL, balance NUMERIC NOT NULL DEFAULT 100);
-		CREATE TABLE accounts (id BIGINT PRIMARY KEY, name TEXT NOT NULL,extra JSONB NOT NULL DEFAULT '{}');
+		CREATE TABLE accounts (id BIGINT PRIMARY KEY, name TEXT NOT NULL,rate_multiplier NUMERIC(10,4),extra JSONB NOT NULL DEFAULT '{}');
 		CREATE TABLE groups (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
 		CREATE TABLE usage_logs (
 		 id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, account_id BIGINT NOT NULL, group_id BIGINT,

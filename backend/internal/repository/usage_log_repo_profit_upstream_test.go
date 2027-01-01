@@ -21,37 +21,29 @@ func profitDeclaredSnapshot(rate any) []byte {
 	return data
 }
 
-func TestProfitRecalculationUpstreamDeclarationIsNotConfiguredOrInferredRate(t *testing.T) {
-	rate, at := declaredProfitUpstreamMultiplier(profitDeclaredSnapshot(0.5), time.Now().UTC())
-	require.NotNil(t, rate)
-	require.Equal(t, "0.5", *rate)
-	require.NotNil(t, at)
-	for _, raw := range [][]byte{nil, []byte(`{`), []byte(`{"status":"failed"}`), profitDeclaredSnapshot("0.5"), profitDeclaredSnapshot(-1), profitDeclaredSnapshot(1000001), []byte(`{"status":"ok","received_at":"2026-12-01T00:00:00Z","fresh_until":"invalid","data":{"resolved_rate_multiplier":0.5}}`)} {
-		value, observed := declaredProfitUpstreamMultiplier(raw, time.Now().UTC())
-		require.Nil(t, value, string(raw))
-		require.Nil(t, observed)
-	}
-	var expired map[string]any
-	require.NoError(t, json.Unmarshal(profitDeclaredSnapshot(0.5), &expired))
-	expired["fresh_until"] = time.Now().Add(-time.Second)
-	raw, _ := json.Marshal(expired)
-	rate, _ = declaredProfitUpstreamMultiplier(raw, time.Now().UTC())
-	require.Nil(t, rate)
-	zero, _ := declaredProfitUpstreamMultiplier(profitDeclaredSnapshot(0), time.Now().UTC())
-	require.NotNil(t, zero)
-	require.Equal(t, "0", *zero)
-	for _, change := range []struct {
-		key   string
-		value any
-	}{{"billing_scope", "account"}, {"object", "other"}, {"schema_version", 2}, {"billing_scope", nil}} {
-		var snapshot map[string]any
-		require.NoError(t, json.Unmarshal(profitDeclaredSnapshot(0.5), &snapshot))
-		snapshot["data"].(map[string]any)[change.key] = change.value
-		raw, _ := json.Marshal(snapshot)
-		value, _ := declaredProfitUpstreamMultiplier(raw, time.Now().UTC())
-		require.Nil(t, value)
+func TestProfitRecalculationAccountMultiplierDefaultsAndInvalidValues(t *testing.T) {
+	for _, test := range []struct {
+		raw      sql.NullString
+		exists   bool
+		expected *string
+	}{
+		{sql.NullString{String: "0.8000", Valid: true}, true, profitString("0.8")},
+		{sql.NullString{}, true, profitString("1")},
+		{sql.NullString{String: "0", Valid: true}, true, profitString("0")},
+		{sql.NullString{String: "1.2", Valid: true}, true, profitString("1.2")},
+		{sql.NullString{}, false, nil},
+		{sql.NullString{String: "0.8", Valid: true}, false, nil},
+		{sql.NullString{String: "-1", Valid: true}, true, nil},
+		{sql.NullString{String: "NaN", Valid: true}, true, nil},
+		{sql.NullString{String: "Infinity", Valid: true}, true, nil},
+		{sql.NullString{String: "1000001", Valid: true}, true, nil},
+		{sql.NullString{String: "1e100", Valid: true}, true, nil},
+	} {
+		require.Equal(t, test.expected, configuredProfitUpstreamMultiplier(test.raw, test.exists))
 	}
 }
+
+func profitString(value string) *string { return &value }
 
 func TestProfitRecalculationUpstreamUsesHistoricalBaseNotCustomerConsumption(t *testing.T) {
 	input := recalculationTestInput()
@@ -106,15 +98,15 @@ func TestProfitRecalculationUpstreamLegacyFingerprintIsUnchanged(t *testing.T) {
 	require.Equal(t, hex.EncodeToString(expected[:]), fingerprint)
 }
 
-func TestProfitRecalculationPostgresUpstreamDeclarationPreviewPersistAndAudit(t *testing.T) {
+func TestProfitRecalculationPostgresAccountSettingPreviewPersistAndAudit(t *testing.T) {
 	db := newProfitRecalculationPostgresFixture(t)
 	ctx := context.Background()
 	for _, id := range []int{21, 22} {
-		_, err := db.Exec(`UPDATE accounts SET extra=jsonb_build_object('upstream_billing_probe',$1::jsonb) WHERE id=$2`, string(profitDeclaredSnapshot(0.5)), id)
+		_, err := db.Exec(`UPDATE accounts SET rate_multiplier=.8,extra=jsonb_build_object('upstream_billing_probe',$1::jsonb) WHERE id=$2`, string(profitDeclaredSnapshot(0.5)), id)
 		require.NoError(t, err)
 	}
-	// The fixture's configured request multiplier is1 and cost350/consumption1000
-	// is0.35; neither may replace the actual probe declaration0.5.
+	// Request-time multiplier1, cost/revenue0.35 and probe declaration0.5 must
+	// not replace the current account setting0.8 (manually set or synchronized).
 	repo := &usageLogRepository{db: db, sql: db}
 	input := recalculationTestInput()
 	input.Scope.Multiplier = ""
@@ -124,9 +116,10 @@ func TestProfitRecalculationPostgresUpstreamDeclarationPreviewPersistAndAudit(t 
 	require.Equal(t, 350.0, row.UpstreamBaseCost)
 	require.Equal(t, "350.0000000000", row.UpstreamBaseCostExact)
 	require.True(t, row.UpstreamBaseKnown)
-	require.Equal(t, "0.5", *row.UpstreamMultiplierMin)
-	require.Equal(t, "0.5", *row.UpstreamMultiplierMax)
-	require.Equal(t, "declared", row.UpstreamRateSource)
+	require.Equal(t, "0.8", *row.UpstreamMultiplierMin)
+	require.Equal(t, "0.8", *row.UpstreamMultiplierMax)
+	require.Equal(t, "account", row.UpstreamRateSource)
+	require.Nil(t, row.UpstreamObservedAt)
 	require.Equal(t, int64(1), row.UpstreamMultiplierCount)
 	require.Zero(t, row.UpstreamMultiplierMissingRecords)
 	input.Scope.RateBasis = "upstream"
@@ -138,6 +131,9 @@ func TestProfitRecalculationPostgresUpstreamDeclarationPreviewPersistAndAudit(t 
 	var writes int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM usage_profit_costs`).Scan(&writes))
 	require.Zero(t, writes)
+	// Probe expiry or a new returned declaration is irrelevant to account settings.
+	_, err = db.Exec(`UPDATE accounts SET extra='{"upstream_billing_probe":{"status":"failed"}}'`)
+	require.NoError(t, err)
 	confirmed, err := repo.ConfirmProfitRecalculation(ctx, preview.ID, 11)
 	require.NoError(t, err)
 	require.True(t, confirmed.Confirmed)
@@ -149,7 +145,7 @@ func TestProfitRecalculationPostgresUpstreamDeclarationPreviewPersistAndAudit(t 
 	require.NoError(t, db.QueryRow(`SELECT SUM(cost),COUNT(*) FILTER(WHERE upstream_multiplier=2) FROM usage_profit_costs`).Scan(&cost, &rates))
 	require.Equal(t, 700.0, cost)
 	require.Equal(t, 2, rates)
-	require.NoError(t, db.QueryRow(`SELECT SUM(upstream_base_cost),COUNT(*) FROM profit_recalculation_items WHERE old_upstream_multiplier=.5 AND new_upstream_multiplier=2`).Scan(&base, &audit))
+	require.NoError(t, db.QueryRow(`SELECT SUM(upstream_base_cost),COUNT(*) FROM profit_recalculation_items WHERE old_upstream_multiplier=.8 AND new_upstream_multiplier=2`).Scan(&base, &audit))
 	require.Equal(t, 350.0, base)
 	require.Equal(t, 2, audit)
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM usage_profit_costs WHERE usage_log_id IN(3,4,5)`).Scan(&untouched))
@@ -159,9 +155,9 @@ func TestProfitRecalculationPostgresUpstreamDeclarationPreviewPersistAndAudit(t 
 	require.Equal(t, "override", reloaded.Items[0].UpstreamRateSource)
 	require.Equal(t, "2", *reloaded.Items[0].UpstreamMultiplierMin)
 	require.Equal(t, 700.0, reloaded.Items[0].Cost)
-	var declaration float64
-	require.NoError(t, db.QueryRow(`SELECT (extra->'upstream_billing_probe'->'data'->>'resolved_rate_multiplier')::numeric FROM accounts WHERE id=21`).Scan(&declaration))
-	require.Equal(t, 0.5, declaration)
+	var configured float64
+	require.NoError(t, db.QueryRow(`SELECT rate_multiplier FROM accounts WHERE id=21`).Scan(&configured))
+	require.Equal(t, 0.8, configured)
 	// Old clients keep consumption-based arithmetic and clear local upstream
 	// provenance rather than claiming their consumption factor is upstream data.
 	legacy, err := repo.PreviewProfitRecalculation(ctx, recalculationTestInput())
@@ -174,7 +170,7 @@ func TestProfitRecalculationPostgresUpstreamDeclarationPreviewPersistAndAudit(t 
 	var cleared int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profit_recalculation_items WHERE batch_id=$1::uuid AND old_override_upstream_multiplier=2 AND new_upstream_multiplier IS NULL AND old_batch_id=$2::uuid`, legacy.ID, preview.ID).Scan(&cleared))
 	require.Equal(t, 2, cleared)
-	t.Logf("UPSTREAM declaration=0.5 customer_consumption=1000 pricing_base=350 new_rate=2 preview_cost=700 profit=300 preview_writes=0 confirmed_rows=%d unselected_writes=%d upstream_declaration_unchanged=0.5 legacy_cost=600", rates, untouched)
+	t.Logf("ACCOUNT configured=0.8 ignored_probe_declaration=0.5 customer_consumption=1000 pricing_base=350 new_rate=2 preview_cost=700 profit=300 preview_writes=0 confirmed_rows=%d unselected_writes=%d future_account_rate_unchanged=0.8 legacy_cost=600", rates, untouched)
 	// Additive migration remains idempotent on an existing accounting schema.
 	migration, err := migrations.FS.ReadFile("257_profit_upstream_multiplier.sql")
 	require.NoError(t, err)
@@ -187,7 +183,8 @@ func TestProfitRecalculationPostgresUpstreamAuditRetainsExactInputs(t *testing.T
 	_, err := db.Exec(`ALTER TABLE usage_logs ALTER COLUMN account_stats_cost TYPE NUMERIC;
 	 UPDATE usage_logs SET account_stats_cost=0.123456789012345678901 WHERE id=1`)
 	require.NoError(t, err)
-	_, err = db.Exec(`UPDATE accounts SET extra=jsonb_build_object('upstream_billing_probe',$1::jsonb) WHERE id=21`, string(profitDeclaredSnapshot(json.Number("0.1234567890123456789"))))
+	_, err = db.Exec(`ALTER TABLE accounts ALTER COLUMN rate_multiplier TYPE NUMERIC;
+	 UPDATE accounts SET rate_multiplier=0.1234567890123456789 WHERE id=21`)
 	require.NoError(t, err)
 	input := recalculationTestInput()
 	input.Scope.Multiplier = ""
@@ -204,17 +201,20 @@ func TestProfitRecalculationPostgresUpstreamAuditRetainsExactInputs(t *testing.T
 	require.Equal(t, "0.1234567890123456789", old)
 }
 
-func TestProfitRecalculationPostgresUpstreamMixedUnknownAndUnknownBase(t *testing.T) {
+func TestProfitRecalculationPostgresAccountMixedDefaultMissingAndUnknownBase(t *testing.T) {
 	db := newProfitRecalculationPostgresFixture(t)
 	repo := &usageLogRepository{db: db, sql: db}
 	input := recalculationTestInput()
 	input.Scope.Multiplier = ""
-	_, err := db.Exec(`UPDATE accounts SET extra=jsonb_build_object('upstream_billing_probe',$1::jsonb) WHERE id=21`, string(profitDeclaredSnapshot(0.5)))
+	_, err := db.Exec(`UPDATE accounts SET rate_multiplier=.5 WHERE id=21`)
 	require.NoError(t, err)
 	listed, err := repo.ListProfitRecalculationGroups(context.Background(), input, 1, 20)
 	require.NoError(t, err)
-	require.Equal(t, int64(1), listed.Items[0].UpstreamMultiplierMissingRecords)
-	_, err = db.Exec(`UPDATE accounts SET extra=jsonb_build_object('upstream_billing_probe',$1::jsonb) WHERE id=22`, string(profitDeclaredSnapshot(0.8)))
+	// Account22 exists but has no configured rate: it uses the standard1 default.
+	require.Zero(t, listed.Items[0].UpstreamMultiplierMissingRecords)
+	require.Equal(t, "0.5", *listed.Items[0].UpstreamMultiplierMin)
+	require.Equal(t, "1", *listed.Items[0].UpstreamMultiplierMax)
+	_, err = db.Exec(`UPDATE accounts SET rate_multiplier=.8 WHERE id=22`)
 	require.NoError(t, err)
 	listed, err = repo.ListProfitRecalculationGroups(context.Background(), input, 1, 20)
 	require.NoError(t, err)
@@ -222,6 +222,27 @@ func TestProfitRecalculationPostgresUpstreamMixedUnknownAndUnknownBase(t *testin
 	require.Equal(t, "0.5", *listed.Items[0].UpstreamMultiplierMin)
 	require.Equal(t, "0.8", *listed.Items[0].UpstreamMultiplierMax)
 	_, err = db.Exec(`UPDATE accounts SET extra='{}'`)
+	require.NoError(t, err)
+	listed, err = repo.ListProfitRecalculationGroups(context.Background(), input, 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, "0.5", *listed.Items[0].UpstreamMultiplierMin)
+	require.Equal(t, "0.8", *listed.Items[0].UpstreamMultiplierMax)
+	require.Equal(t, "account", listed.Items[0].UpstreamRateSource)
+	require.Nil(t, listed.Items[0].UpstreamObservedAt)
+	_, err = db.Exec(`UPDATE accounts SET rate_multiplier=NULL WHERE id=21;
+	 UPDATE accounts SET rate_multiplier=0 WHERE id=22`)
+	require.NoError(t, err)
+	listed, err = repo.ListProfitRecalculationGroups(context.Background(), input, 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, "0", *listed.Items[0].UpstreamMultiplierMin)
+	require.Equal(t, "1", *listed.Items[0].UpstreamMultiplierMax)
+	_, err = db.Exec(`DELETE FROM accounts WHERE id=22`)
+	require.NoError(t, err)
+	listed, err = repo.ListProfitRecalculationGroups(context.Background(), input, 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, "1", *listed.Items[0].UpstreamMultiplierMin)
+	require.Equal(t, int64(1), listed.Items[0].UpstreamMultiplierMissingRecords)
+	_, err = db.Exec(`UPDATE accounts SET rate_multiplier=-1 WHERE id=21`)
 	require.NoError(t, err)
 	listed, err = repo.ListProfitRecalculationGroups(context.Background(), input, 1, 20)
 	require.NoError(t, err)
@@ -240,4 +261,26 @@ func TestProfitRecalculationPostgresUpstreamMixedUnknownAndUnknownBase(t *testin
 	var count int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profit_recalculations`).Scan(&count))
 	require.Zero(t, count)
+}
+
+func TestProfitRecalculationPostgresAccountSettingChangeInvalidatesPreview(t *testing.T) {
+	db := newProfitRecalculationPostgresFixture(t)
+	_, err := db.Exec(`UPDATE accounts SET rate_multiplier=.8`)
+	require.NoError(t, err)
+	repo := &usageLogRepository{db: db, sql: db}
+	input := recalculationTestInput()
+	input.Scope.Multiplier = ""
+	input.Scope.RateBasis = "upstream"
+	input.Scope.GroupRates = []usagestats.ProfitRecalculationGroupRate{{UserID: 11, GroupID: profitGroupID(31), Multiplier: "2"}}
+	preview, err := repo.PreviewProfitRecalculation(context.Background(), input)
+	require.NoError(t, err)
+	// A manual account edit or a sync result updates this same saved field.
+	_, err = db.Exec(`UPDATE accounts SET rate_multiplier=.9 WHERE id=21`)
+	require.NoError(t, err)
+	_, err = repo.ConfirmProfitRecalculation(context.Background(), preview.ID, 11)
+	require.Equal(t, 409, infraerrors.Code(err))
+	var writes int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM usage_profit_costs`).Scan(&writes))
+	require.Zero(t, writes)
+	t.Log("ACCOUNT_SETTING_CHANGED status=409 cost_writes=0")
 }

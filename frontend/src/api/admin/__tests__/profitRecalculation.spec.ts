@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { adminProfitAPI, type ProfitRecalculationScope } from '../profit'
+import { adminProfitAPI, type ProfitRecalculationGroup, type ProfitRecalculationScope } from '../profit'
 
 const { post, get } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
 vi.mock('../../client', () => ({ apiClient: { post, get } }))
@@ -39,6 +39,16 @@ describe('profit recalculation API', () => {
     const result = { items: [], total: 1, page: 1, page_size: 20 }
     get.mockResolvedValue({ data: result })
     expect(await adminProfitAPI.getProfitRecalculationGroups(filters)).toBe(result)
+    expect(get).toHaveBeenCalledWith('/admin/usage/profit-recalculations/groups', { params: filters })
+    expect(post).not.toHaveBeenCalled()
+  })
+  it('preserves the saved account multiplier source without requesting probe data', async () => {
+    const filters = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', user_id: 11 }
+    const item: ProfitRecalculationGroup = { group_key: '11:31', user_id: 11, user_email: 'customer@example.test', group_id: 31, group_name: 'A', request_count: 2, first_created_at: '2026-12-01T00:00:00Z', last_created_at: '2026-12-02T00:00:00Z', revenue: 1000, cost: 350, profit: 650, cost_known: true, upstream_rate_source: 'account', upstream_multiplier_min: '0.8', upstream_multiplier_max: '0.8', upstream_multiplier_count: 1, upstream_multiplier_missing_records: 0, upstream_observed_at: null }
+    const result = { items: [item], total: 1, page: 1, page_size: 20 }
+    get.mockResolvedValue({ data: result })
+    expect(await adminProfitAPI.getProfitRecalculationGroups(filters)).toBe(result)
+    expect(get).toHaveBeenCalledTimes(1)
     expect(get).toHaveBeenCalledWith('/admin/usage/profit-recalculations/groups', { params: filters })
     expect(post).not.toHaveBeenCalled()
   })

@@ -42,7 +42,7 @@ function amountParts(amount: number, exact?: string): { digits: bigint; denomina
 const round = (numerator: bigint, denominator: bigint) => (numerator + denominator / 2n) / denominator
 const number = (units: bigint) => Number(units) / Number(UNIT)
 
-function declaredRate(raw: string | null | undefined): bigint | null {
+function savedRate(raw: string | null | undefined): bigint | null {
   if (typeof raw !== 'string' || raw.length > 50 || !/^\d+(?:\.\d{1,30})?$/.test(raw)) return null
   const amount = amountParts(Number(raw), raw)
   if (!amount || amount.digits > 1_000_000n * amount.denominator) return null
@@ -51,11 +51,11 @@ function declaredRate(raw: string | null | undefined): bigint | null {
 
 const formattedRate = (units: bigint) => `${units / UNIT}.${(units % UNIT).toString().padStart(6, '0')}`
 
-/** Latest genuine upstream declaration or explicitly persisted local correction; never a cost/revenue ratio. */
+/** Saved account configuration or scoped correction; never probe data or a cost/revenue ratio. */
 export function originalProfitGroupMultiplier(row: ProfitRecalculationGroup): string | null {
-  if (!['declared', 'override', 'mixed'].includes(row.upstream_rate_source ?? '') || !Number.isSafeInteger(row.upstream_multiplier_count) || (row.upstream_multiplier_count ?? 0) <= 0) return null
-  const minimum = declaredRate(row.upstream_multiplier_min)
-  const maximum = declaredRate(row.upstream_multiplier_max)
+  if (!['account', 'override', 'mixed'].includes(row.upstream_rate_source ?? '') || !Number.isSafeInteger(row.upstream_multiplier_count) || (row.upstream_multiplier_count ?? 0) <= 0) return null
+  const minimum = savedRate(row.upstream_multiplier_min)
+  const maximum = savedRate(row.upstream_multiplier_max)
   if (minimum === null || maximum === null || minimum > maximum) return null
   if (row.upstream_multiplier_count === 1) return formattedRate(minimum)
   return `${formattedRate(minimum)}–${formattedRate(maximum)}`
