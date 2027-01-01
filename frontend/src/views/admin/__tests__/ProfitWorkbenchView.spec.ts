@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ProfitWorkbenchView from '../ProfitWorkbenchView.vue'
 import Select from '@/components/common/Select.vue'
-import type { ProfitRecalculationGroup, ProfitRecalculationGroups, ProfitRecalculationPreview, ProfitRecalculationScope } from '@/api/admin/profit'
+import type { ProfitRecalculationGroup, ProfitRecalculationGroups, ProfitCorrectionSaveRequest, ProfitCorrectionSaveResult } from '@/api/admin/profit'
 
-const { getProfitAnalysis, getProfitRecalculationGroups, previewProfitRecalculation, confirmProfitRecalculation, getGroups, searchUsers, showError, showSuccess } = vi.hoisted(() => ({ getProfitAnalysis: vi.fn(), getProfitRecalculationGroups: vi.fn(), previewProfitRecalculation: vi.fn(), confirmProfitRecalculation: vi.fn(), getGroups: vi.fn(), searchUsers: vi.fn(), showError: vi.fn(), showSuccess: vi.fn() }))
-vi.mock('@/api/admin/profit', () => ({ adminProfitAPI: { getProfitAnalysis, getProfitRecalculationGroups, previewProfitRecalculation, confirmProfitRecalculation } }))
+const { getProfitAnalysis, getProfitRecalculationGroups, previewProfitRecalculation, confirmProfitRecalculation, saveProfitCorrections, getGroups, searchUsers, showError, showSuccess } = vi.hoisted(() => ({ getProfitAnalysis: vi.fn(), getProfitRecalculationGroups: vi.fn(), previewProfitRecalculation: vi.fn(), confirmProfitRecalculation: vi.fn(), saveProfitCorrections: vi.fn(), getGroups: vi.fn(), searchUsers: vi.fn(), showError: vi.fn(), showSuccess: vi.fn() }))
+vi.mock('@/api/admin/profit', () => ({ adminProfitAPI: { getProfitAnalysis, getProfitRecalculationGroups, previewProfitRecalculation, confirmProfitRecalculation, saveProfitCorrections } }))
 vi.mock('@/api/admin', () => ({ adminAPI: { groups: { getAllIncludingInactive: getGroups }, usage: { searchUsers } } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess }) }))
 vi.mock('vue-i18n', async original => ({ ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
@@ -16,16 +16,10 @@ const dialogStub = { name: 'BaseDialog', props: ['show', 'title'], emits: ['clos
 const wrappers: VueWrapper[] = []
 const scope = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', group_id: 31 }
 function detail(id: number, changes: Partial<ProfitRecalculationGroup> = {}): ProfitRecalculationGroup {
-  return { group_key: `${id + 10}:31`, user_id: id + 10, user_email: `customer-${id + 10}@example.test`, group_id: 31, group_name: 'Group A', request_count: id === 1 ? 45 : 1001, first_created_at: '2026-12-01T12:00:00Z', last_created_at: '2026-12-02T12:00:00Z', revenue: id === 1 ? 400 : 600, revenue_exact: id === 1 ? '400' : '600', cost: id === 1 ? 140 : 210, profit: id === 1 ? 260 : 390, cost_known: true, upstream_base_cost: id === 1 ? 140 : 210, upstream_base_cost_exact: id === 1 ? '140' : '210', upstream_base_known: true, upstream_multiplier_min: '0.8', upstream_multiplier_max: '0.8', upstream_multiplier_count: 1, upstream_multiplier_missing_records: 0, upstream_rate_source: 'account', upstream_observed_at: '2026-12-02T10:00:00Z', ...changes }
+  return { group_key: `${id + 10}:31`, user_id: id + 10, user_email: `customer-${id + 10}@example.test`, group_id: 31, group_name: 'Group A', request_count: id === 1 ? 45 : 1001, snapshot_max_id: id === 1 ? 100 : 200, first_created_at: '2026-12-01T12:00:00Z', last_created_at: '2026-12-02T12:00:00Z', revenue: id === 1 ? 400 : 600, revenue_exact: id === 1 ? '400' : '600', cost: id === 1 ? 140 : 210, cost_exact: id === 1 ? '140' : '210', profit: id === 1 ? 260 : 390, cost_known: true, upstream_base_cost: id === 1 ? 140 : 210, upstream_base_cost_exact: id === 1 ? '140' : '210', upstream_base_known: true, upstream_multiplier_min: '0.8', upstream_multiplier_max: '0.8', upstream_multiplier_count: 1, upstream_multiplier_missing_records: 0, upstream_rate_source: 'account', upstream_observed_at: '2026-12-02T10:00:00Z', ...changes }
 }
 function details(changes: Partial<ProfitRecalculationGroups> = {}): ProfitRecalculationGroups { return { items: [detail(1), detail(2)], total: 2, page: 1, page_size: 20, ...changes } }
-function preview(input: ProfitRecalculationScope, changes: Partial<ProfitRecalculationPreview> = {}): ProfitRecalculationPreview {
-  const items = input.group_rates ?? []
-  const revenue = items.reduce((sum, item) => sum + detail(item.user_id - 10).revenue, 0)
-  const oldCost = items.reduce((sum, item) => sum + detail(item.user_id - 10).cost, 0)
-  const cost = items.reduce((sum, item) => sum + detail(item.user_id - 10).upstream_base_cost! * Number(item.multiplier), 0)
-  return { id: 'preview-123', scope: input, matched_records: items.reduce((sum, item) => sum + detail(item.user_id - 10).request_count, 0), revenue, old_cost: oldCost, old_profit: revenue - oldCost, new_cost: cost, new_profit: revenue - cost, cost_delta: cost - oldCost, profit_delta: oldCost - cost, unknown_cost_records: 0, expires_at: new Date(Date.now() + 600000).toISOString(), confirmed: false, ...changes }
-}
+function saveResult(input: ProfitCorrectionSaveRequest): ProfitCorrectionSaveResult { return {request_id:input.request_id,saved_groups:input.expected_groups.length,matched_records:input.expected_groups.reduce((n,g)=>n+g.request_count,0),new_cost:'70',new_profit:'330'} }
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 async function mountView(mode: 'recalculate' | 'reference' = 'recalculate', realDialog = false) {
   const wrapper = mount(ProfitWorkbenchView, { props: { mode }, global: { stubs: { AppLayout: { template: '<main><slot /></main>' }, DateRangePicker: dateRangeStub, BaseDialog: realDialog ? false : dialogStub, ProfitPageNav: true, RouterLink: { props: ['to'], template: '<a><slot /></a>' }, Icon: true, teleport: true } } })
@@ -39,18 +33,19 @@ async function ready(mode: 'recalculate' | 'reference' = 'recalculate', realDial
 const row = (wrapper: VueWrapper, id: number) => wrapper.get(`[data-row-id="${id + 10}:31"]`)
 async function rate(wrapper: VueWrapper, id: number, value: string) { await row(wrapper, id).get('[data-test="row-multiplier"]').setValue(value) }
 async function calculate(wrapper: VueWrapper) { await wrapper.get('[data-test="run-calculation"]').trigger('click'); await flushPromises() }
-async function confirm(wrapper: VueWrapper) { await wrapper.get('[data-test="open-confirm"]').trigger('click'); await wrapper.get('[data-test="confirm-save"]').trigger('click'); await flushPromises() }
+async function confirm(wrapper: VueWrapper) { await wrapper.get('[data-test="confirm-save"]').trigger('click'); await flushPromises() }
 
 beforeEach(() => {
   getProfitAnalysis.mockReset()
   getProfitRecalculationGroups.mockReset().mockResolvedValue(details())
-  previewProfitRecalculation.mockReset().mockImplementation(async input => preview(input))
-  confirmProfitRecalculation.mockReset().mockResolvedValue({ confirmed: true })
+  previewProfitRecalculation.mockReset()
+  confirmProfitRecalculation.mockReset()
+  saveProfitCorrections.mockReset().mockImplementation(async input => saveResult(input))
   getGroups.mockReset().mockResolvedValue([{ id: 31, name: 'Group A' }, { id: 32, name: 'Group B' }])
   searchUsers.mockReset().mockResolvedValue([{ id: 11, email: 'customer@example.test' }])
   showError.mockReset(); showSuccess.mockReset()
 })
-afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
+afterEach(() => { expect(previewProfitRecalculation).not.toHaveBeenCalled(); expect(confirmProfitRecalculation).not.toHaveBeenCalled(); wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('customer/group profit workbench', () => {
   it('has no aggregate multiplier and does not query or write on mount', async () => {
@@ -123,13 +118,6 @@ describe('customer/group profit workbench', () => {
     expect(wrapper.get('[data-test="result-profit"]').text()).toContain('120.0000')
     expect(previewProfitRecalculation).not.toHaveBeenCalled()
   })
-  it('previews upstream pricing explicitly and rejects an unexpectedly legacy response', async () => {
-    previewProfitRecalculation.mockImplementationOnce(async input => preview({ ...input, rate_basis: undefined }))
-    const wrapper = await ready(); await rate(wrapper, 1, '2'); await calculate(wrapper)
-    expect(previewProfitRecalculation.mock.calls[0]![0].rate_basis).toBe('upstream')
-    expect(wrapper.find('[data-test="open-confirm"]').exists()).toBe(false)
-    expect(wrapper.get('[role="alert"]').text()).toContain('previewFailed')
-  })
   it('displays the persisted corrected upstream multiplier after save and refresh', async () => {
     const wrapper = await ready(); await rate(wrapper, 1, '1.2'); await calculate(wrapper)
     getProfitRecalculationGroups.mockResolvedValueOnce(details({ items: [detail(1, { cost: 168, profit: 232, upstream_rate_source: 'override', upstream_multiplier_min: '1.2', upstream_multiplier_max: '1.2' }), detail(2)] }))
@@ -138,32 +126,11 @@ describe('customer/group profit workbench', () => {
     expect(row(wrapper, 1).get('[data-test="upstream-rate-source"]').text()).toContain('upstreamRateCorrected')
     expect(row(wrapper, 2).get('[data-test="old-multiplier"]').text()).toBe('0.800000×')
   })
-  it('previews separately rated selected rows and does not send a scope-wide multiplier', async () => {
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await rate(wrapper, 2, '0.8'); await calculate(wrapper)
-    expect(row(wrapper, 1).get('[data-test="row-new-cost"]').text()).toContain('70.0000')
-    expect(row(wrapper, 2).get('[data-test="row-new-cost"]').text()).toContain('168.0000')
-    expect(previewProfitRecalculation).toHaveBeenCalledWith(expect.objectContaining({ rate_basis: 'upstream', group_rates: [{ user_id: 11, group_id: 31, multiplier: '0.5' }, { user_id: 12, group_id: 31, multiplier: '0.8' }] }))
-    expect(previewProfitRecalculation.mock.calls[0]![0]).not.toHaveProperty('multiplier')
-    expect(previewProfitRecalculation.mock.calls[0]![0]).not.toHaveProperty('items')
-    expect(wrapper.get('[data-test="preview-cost"]').text()).toContain('238.0000')
-    expect(wrapper.get('[data-test="preview-profit"]').text()).toContain('762.0000')
-    expect(confirmProfitRecalculation).not.toHaveBeenCalled()
-  })
-  it('only includes an edited selected row, leaving an unedited row untouched', async () => {
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper)
-    expect(previewProfitRecalculation.mock.calls[0]![0].group_rates).toEqual([{ user_id: 11, group_id: 31, multiplier: '0.5' }])
-    expect(row(wrapper, 2).get('[data-test="row-new-cost"]').text()).toBe('—')
-  })
   it('clearing a multiplier deselects that row and invalidates its preview', async () => {
     const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper); await rate(wrapper, 1, '')
     expect(row(wrapper, 1).get<HTMLInputElement>('[data-test="select-row"]').element.checked).toBe(false)
     expect(wrapper.find('[data-test="recalculation-preview"]').exists()).toBe(false)
     expect(wrapper.get('[data-test="run-calculation"]').attributes('disabled')).toBeDefined()
-  })
-  it('lets a user explicitly exclude an edited row', async () => {
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await rate(wrapper, 2, '0.8')
-    await row(wrapper, 2).get('[data-test="select-row"]').setValue(false); await calculate(wrapper)
-    expect(previewProfitRecalculation.mock.calls[0]![0].group_rates).toEqual([{ user_id: 11, group_id: 31, multiplier: '0.5' }])
   })
   it('requires a multiplier when an empty row is manually selected', async () => {
     const wrapper = await ready(); await row(wrapper, 1).get('[data-test="select-row"]').setValue(true); await calculate(wrapper)
@@ -185,75 +152,11 @@ describe('customer/group profit workbench', () => {
     const wrapper = await ready('reference'); await rate(wrapper, 1, '0'); await rate(wrapper, 2, '10'); await calculate(wrapper)
     expect(wrapper.get('[data-test="result-cost"]').text()).toContain('2,100.0000'); expect(wrapper.get('[data-test="result-profit"]').text()).toContain('-$1,100.0000')
   })
-  it('cancels confirmation without saving and lists each selected rate', async () => {
-    const wrapper = await ready('recalculate', true); await rate(wrapper, 1, '0.5'); await rate(wrapper, 2, '0.8'); await calculate(wrapper)
-    await wrapper.get('[data-test="open-confirm"]').trigger('click')
-    expect(wrapper.get('[data-test="confirm-row-rates"]').text()).toContain('customer-11@example.test / Group A · 0.5×')
-    expect(wrapper.get('[data-test="confirm-row-rates"]').text()).toContain('customer-12@example.test / Group A · 0.8×')
-    await wrapper.get('[data-test="cancel-confirm"]').trigger('click'); expect(confirmProfitRecalculation).not.toHaveBeenCalled()
-    expect(wrapper.find('[data-test="recalculation-preview"]').exists()).toBe(true)
-  })
-  it('confirms only the preview id once and refreshes the detail list, not an aggregate report', async () => {
-    const pending = deferred<ProfitRecalculationPreview>(); confirmProfitRecalculation.mockReturnValue(pending.promise)
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper)
-    await wrapper.get('[data-test="open-confirm"]').trigger('click'); await wrapper.get('[data-test="confirm-save"]').trigger('click'); await wrapper.get('[data-test="confirm-save"]').trigger('click')
-    expect(confirmProfitRecalculation).toHaveBeenCalledTimes(1); expect(confirmProfitRecalculation).toHaveBeenCalledWith('preview-123')
-    getProfitRecalculationGroups.mockResolvedValue(details({ items: [detail(1, { cost: 70, profit: 330, upstream_rate_source: 'override', upstream_multiplier_min: '0.5', upstream_multiplier_max: '0.5' }), detail(2)] }))
-    pending.resolve(preview({ ...scope, group_rates: [{ user_id: 11, group_id: 31, multiplier: '0.5' }] }, { confirmed: true })); await flushPromises()
-    expect(getProfitRecalculationGroups).toHaveBeenCalledTimes(2); expect(getProfitAnalysis).not.toHaveBeenCalled()
-    expect(row(wrapper, 1).get('[data-test="old-cost"]').text()).toContain('70.0000')
-    expect(row(wrapper, 1).get('[data-test="old-multiplier"]').text()).toBe('0.500000×')
-    expect(row(wrapper, 2).get('[data-test="old-multiplier"]').text()).toBe('0.800000×')
-    expect(row(wrapper, 1).get('[data-test="upstream-rate-source"]').text()).toBe('admin.profitWorkbench.upstreamRateCorrected')
-    expect(row(wrapper, 2).get('[data-test="old-cost"]').text()).toContain('210.0000')
-    expect(row(wrapper, 1).get<HTMLInputElement>('[data-test="row-multiplier"]').element.value).toBe('')
-    expect(wrapper.get('[data-test="save-notice"]').text()).toBe('admin.profitWorkbench.saved')
-  })
   it('does not report refreshed data before the successful save refresh GET resolves', async () => {
     const next = deferred<ProfitRecalculationGroups>(); const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper)
     getProfitRecalculationGroups.mockReturnValue(next.promise); await confirm(wrapper)
     expect(wrapper.text()).not.toContain('admin.profitWorkbench.saved ')
     next.resolve(details()); await flushPromises(); expect(wrapper.get('[data-test="save-notice"]').text()).toBe('admin.profitWorkbench.saved')
-  })
-  it('retries a failed post-save refresh with GET only', async () => {
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper)
-    getProfitRecalculationGroups.mockRejectedValueOnce(new Error('offline')); await confirm(wrapper)
-    expect(wrapper.get('[data-test="save-notice"]').text()).toContain('savedRefreshFailed')
-    getProfitRecalculationGroups.mockResolvedValue(details()); await wrapper.get('[data-test="refresh-saved"]').trigger('click'); await flushPromises()
-    expect(confirmProfitRecalculation).toHaveBeenCalledTimes(1); expect(previewProfitRecalculation).toHaveBeenCalledTimes(1)
-  })
-  it('keeps the same preview for safe idempotent retry after an uncertain network result', async () => {
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper)
-    confirmProfitRecalculation.mockRejectedValueOnce(new Error('network')); await confirm(wrapper)
-    expect(wrapper.get('[role="alert"]').text()).toContain('saveFailed'); expect(wrapper.find('[data-test="recalculation-preview"]').exists()).toBe(true)
-    await confirm(wrapper); expect(confirmProfitRecalculation.mock.calls.map(call => call[0])).toEqual(['preview-123', 'preview-123'])
-  })
-  it('invalidates preview after any selected-row multiplier edit', async () => {
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper); await wrapper.get('[data-test="open-confirm"]').trigger('click'); await rate(wrapper, 1, '0.7')
-    expect(wrapper.find('[data-test="recalculation-preview"]').exists()).toBe(false); expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
-  })
-  it('drops stale previews on 409 and requires previewing again', async () => {
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper)
-    confirmProfitRecalculation.mockRejectedValueOnce({ response: { status: 409 } }); await confirm(wrapper)
-    expect(wrapper.find('[data-test="recalculation-preview"]').exists()).toBe(false); expect(wrapper.get('[role="alert"]').text()).toContain('stalePreview')
-  })
-  it('blocks expired previews', async () => {
-    previewProfitRecalculation.mockImplementation(async input => preview(input, { expires_at: new Date(Date.now() - 1000).toISOString() }))
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper)
-    expect(wrapper.get('[data-test="open-confirm"]').attributes('disabled')).toBeDefined(); expect(confirmProfitRecalculation).not.toHaveBeenCalled()
-  })
-  it.each(['reason', 'code'])('explains the underlying request limit when preview returns it in %s', async field => {
-    previewProfitRecalculation.mockRejectedValueOnce({ [field]: 'PROFIT_RECALCULATION_TOO_LARGE' })
-    const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper)
-    expect(wrapper.get('[role="alert"]').text()).toBe('admin.profitWorkbench.tooManyRequests')
-    expect(confirmProfitRecalculation).not.toHaveBeenCalled()
-  })
-  it('explains a server-side unknown upstream base without allowing confirmation', async () => {
-    previewProfitRecalculation.mockRejectedValueOnce({ reason: 'UNKNOWN_PROFIT_UPSTREAM_BASE' })
-    const wrapper = await ready(); await rate(wrapper, 1, '2'); await calculate(wrapper)
-    expect(wrapper.get('[role="alert"]').text()).toBe('admin.profitWorkbench.unknownUpstreamBase')
-    expect(wrapper.find('[data-test="open-confirm"]').exists()).toBe(false)
-    expect(confirmProfitRecalculation).not.toHaveBeenCalled()
   })
   it('clears rows, drafts and preview when changing scope or an unselected email', async () => {
     const wrapper = await ready(); await rate(wrapper, 1, '0.5'); await calculate(wrapper); await wrapper.get('[data-test="scope-user"]').setValue('not-selected@example.test')
@@ -323,5 +226,103 @@ describe('customer/group profit workbench', () => {
     getProfitRecalculationGroups.mockResolvedValue(details(changes))
     const wrapper = await ready(); expect(wrapper.findAll('[data-test="detail-row"]')).toHaveLength(0)
     expect(wrapper.get('[role="alert"]').text()).toContain('loadDetailsFailed'); expect(previewProfitRecalculation).not.toHaveBeenCalled()
+  })
+  it('opens a direct confirmation with inline results and sends nothing until confirmed',async()=>{
+    const w=await ready();await rate(w,1,'0.5');await rate(w,2,'0.8');await calculate(w)
+    expect(w.find('[data-test="confirm-save"]').exists()).toBe(true)
+    expect(w.find('[data-test="recalculation-preview"]').exists()).toBe(false)
+    expect(w.find('[data-test="open-confirm"]').exists()).toBe(false)
+    expect(row(w,1).get('[data-test="row-new-cost"]').text()).toContain('70.0000')
+    expect(row(w,2).get('[data-test="row-new-profit"]').text()).toContain('432.0000')
+    expect(saveProfitCorrections).not.toHaveBeenCalled()
+    await confirm(w)
+    const input=saveProfitCorrections.mock.calls[0]![0] as ProfitCorrectionSaveRequest
+    expect(input.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
+    expect(input.scope).toEqual(expect.objectContaining({rate_basis:'upstream',group_rates:[{user_id:11,group_id:31,multiplier:'0.5'},{user_id:12,group_id:31,multiplier:'0.8'}]}))
+    expect(input.scope).not.toHaveProperty('multiplier');expect(input.scope).not.toHaveProperty('items')
+    expect(input.expected_groups).toEqual([{user_id:11,group_id:31,snapshot_max_id:100,request_count:45,revenue:'400',base_cost:'140',cost:'140'},{user_id:12,group_id:31,snapshot_max_id:200,request_count:1001,revenue:'600',base_cost:'210',cost:'210'}])
+  })
+  it('leaves unedited and unchecked rows out of direct saving',async()=>{
+    const w=await ready();await rate(w,1,'0.5');await rate(w,2,'0.8');await row(w,2).get('[data-test="select-row"]').setValue(false)
+    expect(row(w,2).get('[data-test="row-new-cost"]').text()).toBe('—')
+    await calculate(w);await confirm(w)
+    expect(saveProfitCorrections.mock.calls[0]![0].scope.group_rates).toEqual([{user_id:11,group_id:31,multiplier:'0.5'}])
+  })
+  it('cancels confirmation without saving, preserving visible amounts and each selected rate',async()=>{
+    const w=await ready('recalculate',true);await rate(w,1,'0.5');await rate(w,2,'0.8');await calculate(w)
+    expect(w.get('[data-test="confirm-row-rates"]').text()).toContain('customer-11@example.test / Group A · 0.5×')
+    expect(w.get('[data-test="confirm-row-rates"]').text()).toContain('customer-12@example.test / Group A · 0.8×')
+    await w.get('[data-test="cancel-confirm"]').trigger('click')
+    expect(saveProfitCorrections).not.toHaveBeenCalled();expect(w.find('[role="dialog"]').exists()).toBe(false)
+    expect(row(w,1).get('[data-test="row-new-profit"]').text()).toContain('330.0000')
+  })
+  it('saves once on repeated confirmation clicks and locks dates and rates during saving',async()=>{
+    const pending=deferred<ProfitCorrectionSaveResult>();saveProfitCorrections.mockReturnValueOnce(pending.promise)
+    const w=await ready();await rate(w,1,'0.5');await calculate(w)
+    await w.get('[data-test="confirm-save"]').trigger('click');await w.get('[data-test="confirm-save"]').trigger('click')
+    expect(saveProfitCorrections).toHaveBeenCalledTimes(1)
+    expect(row(w,1).get('[data-test="row-multiplier"]').attributes('disabled')).toBeDefined()
+    w.findComponent(dateRangeStub).vm.$emit('change',{startDate:'2026-11-01',endDate:'2026-11-02'})
+    w.findComponent(dateRangeStub).vm.$emit('update:startDate','2026-11-01');w.findComponent(dateRangeStub).vm.$emit('update:endDate','2026-11-02')
+    await flushPromises();expect(w.findAll('[data-test="detail-row"]')).toHaveLength(2)
+    getProfitRecalculationGroups.mockResolvedValue(details({items:[detail(1,{cost:70,cost_exact:'70',profit:330,upstream_rate_source:'override',upstream_multiplier_min:'0.5',upstream_multiplier_max:'0.5'}),detail(2)]}))
+    pending.resolve(saveResult(saveProfitCorrections.mock.calls[0]![0]));await flushPromises()
+    expect(getProfitRecalculationGroups).toHaveBeenCalledTimes(2);expect(getProfitAnalysis).not.toHaveBeenCalled()
+    expect(getProfitRecalculationGroups.mock.calls[1]![0]).toEqual(expect.objectContaining({start_date:scope.start_date,end_date:scope.end_date}))
+    expect(row(w,1).get('[data-test="old-cost"]').text()).toContain('70.0000')
+    expect(row(w,1).get('[data-test="old-multiplier"]').text()).toBe('0.500000×')
+    expect(row(w,2).get('[data-test="old-cost"]').text()).toContain('210.0000')
+    expect(row(w,1).get<HTMLInputElement>('[data-test="row-multiplier"]').element.value).toBe('')
+  })
+  it('retries a failed post-save refresh with GET only',async()=>{
+    const w=await ready();await rate(w,1,'0.5');await calculate(w)
+    getProfitRecalculationGroups.mockRejectedValueOnce(new Error('offline'));await confirm(w)
+    expect(w.get('[data-test="save-notice"]').text()).toContain('savedRefreshFailed')
+    getProfitRecalculationGroups.mockResolvedValue(details());await w.get('[data-test="refresh-saved"]').trigger('click');await flushPromises()
+    expect(saveProfitCorrections).toHaveBeenCalledTimes(1)
+  })
+  it('keeps the exact request id and body for safe retry after an uncertain network outcome',async()=>{
+    const w=await ready();await rate(w,1,'0.5');await calculate(w)
+    saveProfitCorrections.mockRejectedValueOnce(new Error('network'));await confirm(w)
+    expect(w.get('[role="alert"]').text()).toContain('saveFailed')
+    await calculate(w);await confirm(w)
+    expect(saveProfitCorrections).toHaveBeenCalledTimes(2)
+    expect(saveProfitCorrections.mock.calls[1]![0]).toEqual(saveProfitCorrections.mock.calls[0]![0])
+  })
+  it('closes confirmation and invalidates the pending request when a row multiplier changes',async()=>{
+    const w=await ready();await rate(w,1,'0.5');await calculate(w);await rate(w,1,'0.7')
+    expect(w.find('[role="dialog"]').exists()).toBe(false);expect(saveProfitCorrections).not.toHaveBeenCalled()
+    await calculate(w);await confirm(w)
+    expect(saveProfitCorrections.mock.calls[0]![0].scope.group_rates[0].multiplier).toBe('0.7')
+  })
+  it('requires querying fresh data after a 409 instead of creating another preview or silently retrying',async()=>{
+    const w=await ready();await rate(w,1,'0.5');await calculate(w)
+    saveProfitCorrections.mockRejectedValueOnce({code:409,reason:'PROFIT_CORRECTION_STALE'});await confirm(w)
+    expect(w.get('[role="alert"]').text()).toContain('staleData');expect(w.find('[role="dialog"]').exists()).toBe(false)
+    expect(w.get('[data-test="run-calculation"]').attributes('disabled')).toBeDefined()
+    await rate(w,1,'0.7');await calculate(w);expect(saveProfitCorrections).toHaveBeenCalledTimes(1)
+    await query(w);await w.get('[data-test="confirm-page-change"]').trigger('click');await flushPromises()
+    await rate(w,1,'0.7');await calculate(w);await confirm(w)
+    expect(saveProfitCorrections).toHaveBeenCalledTimes(2)
+    expect(saveProfitCorrections.mock.calls[1]![0].request_id).not.toBe(saveProfitCorrections.mock.calls[0]![0].request_id)
+  })
+  it('saves a 162417-request total without generating a server preview or hitting its request limit',async()=>{
+    getProfitRecalculationGroups.mockResolvedValue(details({items:[detail(1,{request_count:162417,snapshot_max_id:200000,revenue:51532.744815,revenue_exact:'51532.744815',cost:47851.58896,cost_exact:'47851.58896',profit:3681.155855,upstream_base_cost:18404.457292,upstream_base_cost_exact:'18404.457292'})],total:1}))
+    const w=await ready();await rate(w,1,'2.45')
+    expect(row(w,1).get('[data-test="row-new-cost"]').text()).toContain('45,090.920365')
+    expect(row(w,1).get('[data-test="row-new-profit"]').text()).toContain('6,441.82445')
+    await calculate(w);expect(saveProfitCorrections).not.toHaveBeenCalled();await confirm(w)
+    expect(saveProfitCorrections).toHaveBeenCalledTimes(1);expect(saveProfitCorrections.mock.calls[0]![0].expected_groups[0].request_count).toBe(162417)
+  })
+  it.each(['snapshot_max_id','cost_exact','revenue_exact','upstream_base_cost_exact'] as const)('never falls back to legacy saving when list data lacks %s',async field=>{
+    getProfitRecalculationGroups.mockResolvedValueOnce(details({items:[detail(1,{[field]:undefined})],total:1}))
+    const w=await ready();await rate(w,1,'0.5');await calculate(w)
+    expect(w.get('[role="alert"]').text()).toContain(field === 'upstream_base_cost_exact' ? 'unknownUpstreamBase' : 'snapshotUnavailable');expect(saveProfitCorrections).not.toHaveBeenCalled()
+  })
+  it('prioritizes a string business reason over the numeric HTTP code when direct saving fails',async()=>{
+    saveProfitCorrections.mockRejectedValueOnce({code:400,reason:'UNKNOWN_PROFIT_UPSTREAM_BASE'})
+    const w=await ready();await rate(w,1,'2');await calculate(w);await confirm(w)
+    expect(w.get('[role="alert"]').text()).toBe('admin.profitWorkbench.unknownUpstreamBase')
+    expect(w.find('[role="dialog"]').exists()).toBe(false)
   })
 })

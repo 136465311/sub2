@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
@@ -354,6 +355,10 @@ func newProfitAnalysisIntegrationDB(t *testing.T, ctx context.Context) *sql.DB {
 			(3, 12, 22, 32, 'other-image', NULL, 0,
 			 'image', 1, 0.4, 0.2, NULL, NULL, TIMESTAMPTZ '2026-12-01 03:00:00+00');
 	`)
+	require.NoError(t, err)
+	migration, err := migrations.FS.ReadFile("258_profit_analysis_corrections.sql")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, string(migration))
 	require.NoError(t, err)
 	return db
 }

@@ -1,11 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { adminProfitAPI, type ProfitRecalculationGroup, type ProfitRecalculationScope } from '../profit'
+import { adminProfitAPI, type ProfitCorrectionSaveRequest, type ProfitRecalculationGroup, type ProfitRecalculationScope } from '../profit'
 
 const { post, get } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
 vi.mock('../../client', () => ({ apiClient: { post, get } }))
 
 beforeEach(() => { post.mockReset(); get.mockReset() })
 describe('profit recalculation API', () => {
+  it('directly saves scoped analysis rules with exact aggregate strings and an idempotency key', async () => {
+    const input: ProfitCorrectionSaveRequest = { request_id: '11111111-1111-4111-8111-111111111111', scope: { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', user_id: 11, rate_basis: 'upstream', group_rates: [{ user_id: 11, group_id: null, multiplier: '2.450000' }] }, expected_groups: [{ user_id: 11, group_id: null, snapshot_max_id: 200000, request_count: 162417, revenue: '51532.7448150000', base_cost: '18404.4572920000', cost: '47851.588959200000' }] }
+    const result = { request_id: input.request_id, saved_groups: 1, matched_records: 162417, new_cost: '45090.920365', new_profit: '6441.824450' }
+    post.mockResolvedValue({ data: result })
+    expect(await adminProfitAPI.saveProfitCorrections(input)).toBe(result)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith('/admin/usage/profit-recalculations/save', input)
+    expect(get).not.toHaveBeenCalled()
+  })
+  it('never falls back to per-request preview or confirmation if direct saving is unavailable', async () => {
+    const error = { status: 404, reason: 'NOT_FOUND' }
+    post.mockRejectedValue(error)
+    const input: ProfitCorrectionSaveRequest = { request_id: '11111111-1111-4111-8111-111111111111', scope: { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', user_id: 11, rate_basis: 'upstream', group_rates: [{ user_id: 11, group_id: 31, multiplier: '2' }] }, expected_groups: [{ user_id: 11, group_id: 31, snapshot_max_id: 2, request_count: 2, revenue: '1000', base_cost: '350', cost: '350' }] }
+    await expect(adminProfitAPI.saveProfitCorrections(input)).rejects.toBe(error)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith('/admin/usage/profit-recalculations/save', input)
+  })
   it('sends the scoped preview request without converting multiplier precision', async () => {
     const input: ProfitRecalculationScope = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'Asia/Shanghai', user_id: 11, group_id: 31, multiplier: '0.123456' }
     const response = { id: 'preview-id', scope: input }

@@ -61,6 +61,33 @@ describe('upstream-priced customer/group totals', () => {
     const exact = '0.999999499999999999999999'
     expect(calculateProfitGroups([row(11, 31, 10, { upstream_base_cost: Number(exact), upstream_base_cost_exact: exact })], { '11:31': '1' })).toMatchObject({ valid: true, cost: 0.999999 })
   })
+  it('rounds raw row profit after subtraction instead of subtracting separately rounded amounts', () => {
+    const result = calculateProfitGroups([row(11, 31, 1.0000004, { upstream_base_cost: 0.5000006, upstream_base_cost_exact: '0.5000006' })], { '11:31': '1' })
+    expect(result).toMatchObject({ valid: true, revenue: 1, cost: 0.500001, profit: 0.5 })
+    expect(result.items[0]).toMatchObject({ revenue: 1, cost: 0.500001, profit: 0.5 })
+    expect(result.margin).toBeCloseTo(0.49999960000016, 14)
+  })
+  it.each([
+    { revenue: 0.5, base: '0.5000005', profit: -0.000001 },
+    { revenue: 0.5000005, base: '0.5', profit: 0.000001 },
+    { revenue: 0.5000006, base: '1.0000004', profit: -0.5 },
+    { revenue: 1, base: '1.000000499999999999999999', profit: 0 },
+    { revenue: 1, base: '1.000000500000000000000001', profit: -0.000001 }
+  ])('matches signed half-away-from-zero profit rounding for %j', ({ revenue, base, profit }) => {
+    const result = calculateProfitGroups([row(11, 31, revenue, { upstream_base_cost: Number(base), upstream_base_cost_exact: base })], { '11:31': '1' })
+    expect(result).toMatchObject({ valid: true, profit })
+    expect(result.items[0]!.profit).toBe(profit)
+  })
+  it.each(['0.0000004', '0.0000006'])('sums raw row costs before rounding totals for base %s', base => {
+    const rows = [row(11, 31, 1, { upstream_base_cost: Number(base), upstream_base_cost_exact: base }), row(12, 31, 1, { upstream_base_cost: Number(base), upstream_base_cost_exact: base })]
+    const result = calculateProfitGroups(rows, { '11:31': '1', '12:31': '1' })
+    expect(result).toMatchObject({ valid: true, revenue: 2, cost: 0.000001, profit: 1.999999 })
+    expect(result.items.map(item => item.cost)).toEqual(base === '0.0000004' ? [0, 0] : [0.000001, 0.000001])
+  })
+  it('combines different raw decimal scales and multipliers before rounding aggregate profit', () => {
+    const rows = [row(11, 31, 1.0000004, { upstream_base_cost: 0.5000006, upstream_base_cost_exact: '0.5000006' }), row(12, 31, 2.0000003, { upstream_base_cost: 0.3333333, upstream_base_cost_exact: '0.3333333' })]
+    expect(calculateProfitGroups(rows, { '11:31': '1', '12:31': '0.5' })).toMatchObject({ valid: true, revenue: 3.000001, cost: 0.666667, profit: 2.333333 })
+  })
   it('rejects mismatched, duplicate or unsafe group keys and empty selections', () => {
     expect(calculateProfitGroups([row(11, 31, 100)], {}).valid).toBe(false)
     expect(calculateProfitGroups([row(11, 31, 100)], { '11:32': '0.5' }).valid).toBe(false)

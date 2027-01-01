@@ -82,6 +82,7 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 				%s AS model,
 				COALESCE(ul.actual_cost, 0) AS revenue,
 				CASE
+					WHEN pcr.multiplier IS NOT NULL AND %s THEN %s*pcr.multiplier
 					WHEN pc.cost IS NOT NULL THEN pc.cost
 					WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
 						AND COALESCE(ul.group_id, 0) = $%d AND $%d::numeric > 0 THEN
@@ -99,6 +100,7 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 				CASE
 					WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
 						AND pc.cost IS NULL
+						AND (pcr.multiplier IS NULL OR ul.account_stats_cost IS NULL)
 						AND COALESCE(ul.group_id, 0) = $%d AND $%d::numeric > 0
 					THEN 1 ELSE 0
 				END AS image_cost_override_applied,
@@ -106,6 +108,7 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 					THEN GREATEST(COALESCE(ul.image_count, 0), 0) ELSE 0 END AS image_count
 			FROM usage_logs ul
 			LEFT JOIN usage_profit_costs pc ON pc.usage_log_id = ul.id
+			%s
 			LEFT JOIN accounts a ON a.id = ul.account_id
 			LEFT JOIN users u ON u.id = ul.user_id
 			LEFT JOIN groups g ON g.id = ul.group_id
@@ -174,9 +177,11 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 	`,
 		timezoneParam,
 		resolveModelDimensionExpressionWithAlias(usagestats.ModelSourceRequested, "ul"),
+		profitPricingBaseKnownSQL("ul"), profitPricingBaseSQL("ul"),
 		imageGroupParam, imageCostParam, imageCostParam,
 		imageGroupParam, imageCostParam,
 		imageGroupParam, imageCostParam,
+		profitCorrectionJoinSQL("ul"),
 		buildWhere(conditions),
 	)
 

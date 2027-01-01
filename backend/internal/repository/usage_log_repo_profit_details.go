@@ -60,14 +60,11 @@ func (r *usageLogRepository) ListProfitRecalculationDetails(ctx context.Context,
 	query := `SELECT ul.id, ul.created_at, ul.user_id, COALESCE(u.email,''), ul.group_id, COALESCE(g.name,''),
 		` + resolveModelDimensionExpressionWithAlias(usagestats.ModelSourceRequested, "ul") + `,
 		ul.actual_cost,
-		CASE WHEN pc.cost IS NOT NULL THEN pc.cost
-		 WHEN COALESCE(NULLIF(ul.billing_mode,''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
-		  AND ul.account_stats_cost IS NULL THEN 0
-		 ELSE COALESCE(ul.account_stats_cost,ul.total_cost) * COALESCE(ul.account_rate_multiplier,1) END,
-		(pc.cost IS NOT NULL OR NOT (COALESCE(NULLIF(ul.billing_mode,''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image' AND ul.account_stats_cost IS NULL))
+		` + profitEffectiveCostSQL("ul") + `,
+		` + profitEffectiveCostKnownSQL("ul") + `
 		FROM usage_logs ul
 		LEFT JOIN usage_profit_costs pc ON pc.usage_log_id=ul.id
-		LEFT JOIN users u ON u.id=ul.user_id
+		` + profitCorrectionJoinSQL("ul") + `LEFT JOIN users u ON u.id=ul.user_id
 		LEFT JOIN groups g ON g.id=ul.group_id ` + where +
 		fmt.Sprintf(` ORDER BY ul.created_at DESC, ul.id DESC LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
 	args = append(args, pageSize, int64(page-1)*int64(pageSize))

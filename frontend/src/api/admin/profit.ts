@@ -107,11 +107,13 @@ export interface ProfitRecalculationGroup {
   group_id: number | null
   group_name: string
   request_count: number
+  snapshot_max_id?: number
   first_created_at: string
   last_created_at: string
   revenue: number
   revenue_exact?: string
   cost: number
+  cost_exact?: string
   profit: number
   cost_known: boolean
   upstream_base_cost?: number
@@ -192,6 +194,37 @@ export async function confirmProfitRecalculation(previewId: string): Promise<Pro
   return data
 }
 
+export interface ProfitCorrectionExpectedGroup {
+  user_id: number
+  group_id: number | null
+  snapshot_max_id: number
+  request_count: number
+  revenue: string
+  base_cost: string
+  cost: string
+}
+
+export interface ProfitCorrectionSaveRequest {
+  request_id: string
+  scope: ProfitRecalculationScope
+  expected_groups: ProfitCorrectionExpectedGroup[]
+}
+
+export interface ProfitCorrectionSaveResult {
+  request_id: string
+  saved_groups: number
+  matched_records: number
+  new_cost: string
+  new_profit: string
+}
+
+// Direct confirmation only saves profit-analysis rules, never request prices.
+// Do not fall back to the legacy request-by-request preview/confirm endpoints.
+export async function saveProfitCorrections(input: ProfitCorrectionSaveRequest): Promise<ProfitCorrectionSaveResult> {
+  const { data } = await apiClient.post<ProfitCorrectionSaveResult>('/admin/usage/profit-recalculations/save', input)
+  return data
+}
+
 export async function getProfitAnalysis(
   filters: ProfitAnalysisFilters,
   options?: { signal?: AbortSignal }
@@ -214,5 +247,6 @@ export const adminProfitAPI = {
   getProfitRecalculationDetails,
   getProfitRecalculationGroups,
   previewProfitRecalculation,
-  confirmProfitRecalculation
+  confirmProfitRecalculation,
+  saveProfitCorrections
 }

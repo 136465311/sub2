@@ -35,11 +35,13 @@ type ProfitRecalculationGroup struct {
 	GroupID                          *int64     `json:"group_id"`
 	GroupName                        string     `json:"group_name"`
 	RequestCount                     int64      `json:"request_count"`
+	SnapshotMaxID                    int64      `json:"snapshot_max_id"`
 	FirstCreatedAt                   time.Time  `json:"first_created_at"`
 	LastCreatedAt                    time.Time  `json:"last_created_at"`
 	Revenue                          float64    `json:"revenue"`
 	RevenueExact                     string     `json:"revenue_exact"`
 	Cost                             float64    `json:"cost"`
+	CostExact                        string     `json:"cost_exact"`
 	Profit                           float64    `json:"profit"`
 	CostKnown                        bool       `json:"cost_known"`
 	UpstreamBaseCost                 float64    `json:"upstream_base_cost"`

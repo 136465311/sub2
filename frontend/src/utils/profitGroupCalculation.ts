@@ -12,6 +12,7 @@ export interface ProfitGroupCalculation {
 
 const UNIT = 1_000_000n
 const LIMIT = 1_000_000_000n * UNIT
+type DecimalParts = { digits: bigint; denominator: bigint }
 export const profitGroupKey = (userId: number, groupId: number | null) => `${userId}:${groupId ?? 'null'}`
 const validID = (id: number) => Number.isSafeInteger(id) && id > 0
 
@@ -23,7 +24,7 @@ function rateUnits(raw: string): bigint | null {
   return units <= 1_000_000n * UNIT ? units : null
 }
 
-function amountParts(amount: number, exact?: string): { digits: bigint; denominator: bigint } | null {
+function amountParts(amount: number, exact?: string): DecimalParts | null {
   if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000_000) return null
   const raw = exact ?? amount.toString()
   if (typeof raw !== 'string' || raw.length > 80 || !/^\d+(?:\.\d+)?(?:e[+-]?\d{1,3})?$/i.test(raw)) return null
@@ -39,8 +40,16 @@ function amountParts(amount: number, exact?: string): { digits: bigint; denomina
   return value
 }
 
-const round = (numerator: bigint, denominator: bigint) => (numerator + denominator / 2n) / denominator
+// Decimal.StringFixed(6) on the server rounds half away from zero, including
+// negative profit. BigInt division itself truncates towards zero.
+const round = (numerator: bigint, denominator: bigint) => numerator < 0n ? -((-numerator + denominator / 2n) / denominator) : (numerator + denominator / 2n) / denominator
 const number = (units: bigint) => Number(units) / Number(UNIT)
+const rounded = (value: DecimalParts) => round(value.digits * UNIT, value.denominator)
+// All source denominators are powers of ten, so the larger is a common scale.
+function combine(left: DecimalParts, right: DecimalParts, subtract = false): DecimalParts {
+  const denominator = left.denominator > right.denominator ? left.denominator : right.denominator
+  return { digits: left.digits * (denominator / left.denominator) + (subtract ? -right.digits : right.digits) * (denominator / right.denominator), denominator }
+}
 
 function savedRate(raw: string | null | undefined): bigint | null {
   if (typeof raw !== 'string' || raw.length > 50 || !/^\d+(?:\.\d{1,30})?$/.test(raw)) return null
@@ -72,9 +81,8 @@ export function calculateProfitGroups(rows: ProfitRecalculationGroup[], edits: R
     byKey.set(row.group_key, row)
   }
   const result: ProfitGroupCalculation = { valid: true, error: null, items: [], revenue: 0, cost: 0, profit: 0, margin: null }
-  let revenueDigits = 0n
-  let revenueDenominator = 1n
-  let cost = 0n
+  let rawRevenue: DecimalParts = { digits: 0n, denominator: 1n }
+  let rawCost: DecimalParts = { digits: 0n, denominator: 1n }
   for (const key of selected) {
     const row = byKey.get(key)
     if (!row) return invalid('selection')
@@ -87,22 +95,20 @@ export function calculateProfitGroups(rows: ProfitRecalculationGroup[], edits: R
     if (!basis) return invalid('basis')
     // Customer consumption is revenue only. Apply the upstream base multiplier
     // to the historical account-pricing base, preserving its recorded pricing.
-    const groupCost = round(basis.digits * rate, basis.denominator)
-    const groupRevenue = round(amount.digits * UNIT, amount.denominator)
+    const cost: DecimalParts = { digits: basis.digits * rate, denominator: basis.denominator * UNIT }
+    const groupCost = rounded(cost)
+    const groupRevenue = rounded(amount)
+    const groupProfit = rounded(combine(amount, cost, true))
     if (groupCost > LIMIT || groupRevenue > LIMIT) return invalid('amount')
-    result.items.push({ group_key: key, user_id: row.user_id, group_id: row.group_id, multiplier: edits[key]!.trim(), request_count: row.request_count, revenue: number(groupRevenue), cost: number(groupCost), profit: number(groupRevenue - groupCost) })
-    if (amount.denominator > revenueDenominator) {
-      revenueDigits *= amount.denominator / revenueDenominator
-      revenueDenominator = amount.denominator
-    }
-    revenueDigits += amount.digits * (revenueDenominator / amount.denominator)
-    cost += groupCost
-    if (revenueDigits * UNIT > LIMIT * revenueDenominator || cost > LIMIT) return invalid('amount')
+    result.items.push({ group_key: key, user_id: row.user_id, group_id: row.group_id, multiplier: edits[key]!.trim(), request_count: row.request_count, revenue: number(groupRevenue), cost: number(groupCost), profit: number(groupProfit) })
+    rawRevenue = combine(rawRevenue, amount)
+    rawCost = combine(rawCost, cost)
+    if (rawRevenue.digits * UNIT > LIMIT * rawRevenue.denominator || rawCost.digits * UNIT > LIMIT * rawCost.denominator) return invalid('amount')
   }
-  const revenue = round(revenueDigits * UNIT, revenueDenominator)
-  result.revenue = number(revenue)
-  result.cost = number(cost)
-  result.profit = number(revenue - cost)
-  result.margin = revenue > 0n ? Number(revenue - cost) / Number(revenue) : null
+  const rawProfit = combine(rawRevenue, rawCost, true)
+  result.revenue = number(rounded(rawRevenue))
+  result.cost = number(rounded(rawCost))
+  result.profit = number(rounded(rawProfit))
+  result.margin = rawRevenue.digits > 0n ? Number(rawProfit.digits * rawRevenue.denominator) / Number(rawProfit.denominator * rawRevenue.digits) : null
   return result
 }

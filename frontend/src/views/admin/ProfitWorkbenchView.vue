@@ -12,11 +12,11 @@
         <fieldset :disabled="busy" class="grid gap-4 sm:grid-cols-3">
           <div>
             <label class="input-label">{{ t('admin.profitWorkbench.timeRange') }}</label>
-            <DateRangePicker v-model:start-date="startDate" v-model:end-date="endDate" @change="changeDates" />
+            <DateRangePicker v-model:start-date="editableStartDate" v-model:end-date="editableEndDate" @change="changeDates" />
           </div>
           <div>
             <label class="input-label">{{ t('admin.profitWorkbench.group') }}</label>
-            <Select v-model="groupId" :options="groupOptions" data-test="scope-group" />
+            <Select v-model="editableGroupId" :options="groupOptions" data-test="scope-group" />
           </div>
           <div class="relative" @focusout="closeUserSearch">
             <label for="profit-scope-user" class="input-label">{{ t('admin.profitWorkbench.customer') }}</label>
@@ -102,7 +102,7 @@
 
       <div v-if="rows.length && !loading" class="flex flex-wrap items-center justify-between gap-3">
         <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.profitWorkbench.onlySelected') }}</p>
-        <button type="button" class="btn btn-primary" :disabled="busy || !selectedIds.length" data-test="run-calculation" @click="runCalculation">{{ busy ? t('admin.profitWorkbench.processing') : t(mode === 'recalculate' ? 'admin.profitWorkbench.preview' : 'admin.profitWorkbench.calculate') }}</button>
+        <button type="button" class="btn btn-primary" :disabled="busy || !selectedIds.length || requiresReload" data-test="run-calculation" @click="runCalculation">{{ busy ? t('admin.profitWorkbench.processing') : t(mode === 'recalculate' ? 'admin.profitWorkbench.saveChanges' : 'admin.profitWorkbench.calculate') }}</button>
       </div>
 
       <section v-if="referenceVisible && calculation.valid" class="space-y-4" data-test="calculation-result">
@@ -112,22 +112,6 @@
         </div>
       </section>
 
-      <section v-if="preview && mode === 'recalculate'" class="card space-y-4 p-4" data-test="recalculation-preview">
-        <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="font-semibold text-gray-900 dark:text-white">{{ t('admin.profitWorkbench.previewTitle') }}</h2><span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.profitWorkbench.expires') }} {{ expiryLabel }}</span></div>
-        <p class="text-sm leading-6 text-gray-600 dark:text-gray-300" data-test="preview-scope">{{ previewScopeLabel }}</p>
-        <p class="text-sm text-gray-700 dark:text-gray-200">{{ t('admin.profitWorkbench.matchedRecords') }} <strong data-test="matched-records">{{ preview.matched_records.toLocaleString() }}</strong> · {{ t('admin.profitWorkbench.consumption') }} {{ money(preview.revenue) }}</p>
-        <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.profitWorkbench.previewHint') }}</p>
-        <p v-if="preview.unknown_cost_records" role="alert" class="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200" data-test="unknown-cost">{{ t('admin.profitWorkbench.unknownCost') }} ({{ preview.unknown_cost_records }})</p>
-        <div class="overflow-x-auto"><table class="min-w-full text-sm">
-          <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-dark-800 dark:text-gray-400"><tr><th class="px-3 py-3">{{ t('admin.profitWorkbench.field') }}</th><th class="px-3 py-3 text-right">{{ t('admin.profitWorkbench.before') }}</th><th class="px-3 py-3 text-right">{{ t('admin.profitWorkbench.after') }}</th><th class="px-3 py-3 text-right">{{ t('admin.profitWorkbench.difference') }}</th></tr></thead>
-          <tbody class="divide-y divide-gray-100 text-gray-700 dark:divide-dark-700 dark:text-gray-200">
-            <tr><td class="px-3 py-3">{{ t('admin.profitWorkbench.cost') }}</td><td class="px-3 py-3 text-right tabular-nums">{{ money(preview.old_cost) }}</td><td class="px-3 py-3 text-right font-semibold tabular-nums" data-test="preview-cost">{{ money(preview.new_cost) }}</td><td class="px-3 py-3 text-right tabular-nums">{{ money(preview.cost_delta) }}</td></tr>
-            <tr><td class="px-3 py-3">{{ t('admin.profitWorkbench.profit') }}</td><td class="px-3 py-3 text-right tabular-nums">{{ money(preview.old_profit) }}</td><td class="px-3 py-3 text-right font-semibold tabular-nums" data-test="preview-profit">{{ money(preview.new_profit) }}</td><td class="px-3 py-3 text-right tabular-nums">{{ money(preview.profit_delta) }}</td></tr>
-          </tbody>
-        </table></div>
-        <p v-if="expired" role="alert" class="text-sm text-amber-700 dark:text-amber-300">{{ t('admin.profitWorkbench.expired') }}</p>
-        <div class="flex justify-end"><button type="button" class="btn btn-primary" :disabled="!canConfirm || busy" data-test="open-confirm" @click="openConfirmation">{{ t('admin.profitWorkbench.confirmSave') }}</button></div>
-      </section>
       <div v-if="savedScope" class="flex flex-wrap items-center gap-4">
         <button v-if="refreshFailed" type="button" class="btn btn-secondary" :disabled="busy" data-test="refresh-saved" @click="loadDetails(page, true)">{{ t('admin.profitWorkbench.refresh') }}</button>
         <RouterLink :to="overviewLink" class="text-sm font-medium text-primary-600 dark:text-primary-400">{{ t('admin.profitWorkbench.viewOverview') }}</RouterLink>
@@ -135,9 +119,9 @@
 
       <BaseDialog :show="confirmOpen" :title="t('admin.profitWorkbench.confirmTitle')" :show-close-button="!saving" :close-on-escape="!saving" :close-on-click-outside="false" @close="closeConfirmation">
         <div class="space-y-4">
-          <p class="text-sm leading-6 text-gray-700 dark:text-gray-200">{{ previewScopeLabel }}</p>
-          <p class="text-sm text-gray-700 dark:text-gray-200">{{ t('admin.profitWorkbench.matchedRecords') }}: {{ preview?.matched_records ?? 0 }}</p>
-          <ul class="max-h-48 space-y-1 overflow-auto text-xs text-gray-600 dark:text-gray-300" data-test="confirm-row-rates"><li v-for="item in preview?.scope.group_rates ?? []" :key="profitGroupKey(item.user_id, item.group_id)">{{ selectedGroupLabel(item.user_id, item.group_id) }} · {{ item.multiplier }}×</li></ul>
+          <p class="text-sm leading-6 text-gray-700 dark:text-gray-200">{{ confirmationScopeLabel }}</p>
+          <p class="text-sm text-gray-700 dark:text-gray-200">{{ t('admin.profitWorkbench.matchedRecords') }}: {{ confirmationRequestCount.toLocaleString() }}</p>
+          <ul class="max-h-48 space-y-1 overflow-auto text-xs text-gray-600 dark:text-gray-300" data-test="confirm-row-rates"><li v-for="item in pendingSave?.scope.group_rates ?? []" :key="profitGroupKey(item.user_id, item.group_id)">{{ selectedGroupLabel(item.user_id, item.group_id) }} · {{ item.multiplier }}×</li></ul>
           <p class="text-sm leading-6 text-amber-800 dark:text-amber-200">{{ t('admin.profitWorkbench.confirmWarning') }}</p>
         </div>
         <template #footer><div class="flex justify-end gap-3"><button type="button" class="btn btn-secondary" :disabled="saving" data-test="cancel-confirm" @click="closeConfirmation">{{ t('admin.profitWorkbench.cancel') }}</button><button type="button" class="btn btn-primary" :disabled="saving || !canConfirm" data-test="confirm-save" @click="confirmSave">{{ saving ? t('admin.profitWorkbench.processing') : t('admin.profitWorkbench.save') }}</button></div></template>
@@ -155,7 +139,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
-import { adminProfitAPI, type ProfitRecalculationGroup, type ProfitRecalculationGroups, type ProfitRecalculationDetailsFilters, type ProfitRecalculationPreview, type ProfitRecalculationScope } from '@/api/admin/profit'
+import { adminProfitAPI, type ProfitRecalculationGroup, type ProfitRecalculationGroups, type ProfitRecalculationDetailsFilters, type ProfitCorrectionSaveRequest, type ProfitRecalculationScope } from '@/api/admin/profit'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
@@ -188,36 +172,35 @@ const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const queried = ref(false)
 const drafts = ref<Record<string, string>>({})
 const selectedIds = ref<string[]>([])
-const preview = ref<ProfitRecalculationPreview | null>(null)
+const pendingSave = ref<ProfitCorrectionSaveRequest | null>(null)
+const requiresReload = ref(false)
 const savedScope = ref<ProfitRecalculationScope | null>(null)
 const loading = ref(false)
-const previewing = ref(false)
 const saving = ref(false)
-const busy = computed(() => loading.value || previewing.value || saving.value)
+const busy = computed(() => loading.value || saving.value)
 const confirmOpen = ref(false)
 const discardPage = ref<number | null>(null)
 const referenceVisible = ref(false)
 const errorMessage = ref('')
 const saveNotice = ref('')
 const refreshFailed = ref(false)
-const now = ref(Date.now())
 let sequence = 0
-let editSequence = 0
 let searchSequence = 0
 let disposed = false
 let searchTimer: ReturnType<typeof setTimeout> | undefined
-let clockTimer: ReturnType<typeof setInterval> | undefined
 const scope = computed<ProfitRecalculationDetailsFilters>(() => ({ start_date: startDate.value, end_date: endDate.value, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(selectedUser.value ? { user_id: selectedUser.value.id } : {}), ...(groupId.value ? { group_id: groupId.value } : {}) }))
 const scopeKey = computed(() => JSON.stringify([props.mode, scope.value, userSearch.value]))
 const groupOptions = computed(() => [{ value: null, label: t('admin.profitWorkbench.allGroups') }, ...groups.value.map(group => ({ value: group.id, label: group.name }))])
 const selectedEdits = computed(() => Object.fromEntries(selectedIds.value.map(id => [id, drafts.value[id] ?? ''])))
 const calculation = computed(() => calculateProfitGroups(rows.value, selectedEdits.value))
 const hasDrafts = computed(() => selectedIds.value.length > 0 || Object.values(drafts.value).some(value => value.trim() !== ''))
-const expired = computed(() => !!preview.value && (!Number.isFinite(Date.parse(preview.value.expires_at)) || Date.parse(preview.value.expires_at) <= now.value))
-const canConfirm = computed(() => !!preview.value && preview.value.scope.rate_basis === 'upstream' && preview.value.matched_records > 0 && !preview.value.confirmed && !expired.value)
-const expiryLabel = computed(() => preview.value ? new Date(preview.value.expires_at).toLocaleString(locale.value) : '')
-const previewScopeLabel = computed(() => {
-  const chosen = preview.value?.scope
+const editableStartDate = computed({ get: () => startDate.value, set: (value: string) => { if (!saving.value) startDate.value = value } })
+const editableEndDate = computed({ get: () => endDate.value, set: (value: string) => { if (!saving.value) endDate.value = value } })
+const editableGroupId = computed({ get: () => groupId.value, set: (value: number | null) => { if (!saving.value) groupId.value = value } })
+const canConfirm = computed(() => !!pendingSave.value && !requiresReload.value && calculation.value.valid && selectedIds.value.length > 0)
+const confirmationRequestCount = computed(() => pendingSave.value?.expected_groups.reduce((sum, item) => sum + item.request_count, 0) ?? 0)
+const confirmationScopeLabel = computed(() => {
+  const chosen = pendingSave.value?.scope
   if (!chosen) return ''
   const group = chosen.group_id ? groups.value.find(item => item.id === chosen.group_id)?.name ?? `#${chosen.group_id}` : t('admin.profitWorkbench.allGroups')
   const user = chosen.user_id ? selectedUser.value?.email ?? `#${chosen.user_id}` : t('admin.profitWorkbench.allCustomers')
@@ -243,7 +226,6 @@ watch(scopeKey, () => {
   saveNotice.value = ''
   refreshFailed.value = false
   loading.value = false
-  previewing.value = false
 }, { flush: 'sync' })
 
 function money(value: number) { return new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6 }).format(value) }
@@ -259,16 +241,17 @@ function validateScope() {
   if (!validDate(startDate.value) || !validDate(endDate.value) || startDate.value > endDate.value || (Date.parse(`${endDate.value}T00:00:00Z`) - Date.parse(`${startDate.value}T00:00:00Z`)) / 86400000 >= 366) return t('admin.profitWorkbench.invalidDate')
   return ''
 }
-function changeDates(range: { startDate: string; endDate: string }) { startDate.value = range.startDate; endDate.value = range.endDate }
-function invalidateCalculation() { editSequence++; preview.value = null; confirmOpen.value = false; referenceVisible.value = false; errorMessage.value = ''; saveNotice.value = '' }
-function clearDrafts() { drafts.value = {}; selectedIds.value = []; invalidateCalculation() }
+function changeDates(range: { startDate: string; endDate: string }) { if (saving.value) return; startDate.value = range.startDate; endDate.value = range.endDate }
+function invalidateCalculation() { pendingSave.value = null; confirmOpen.value = false; referenceVisible.value = false; errorMessage.value = requiresReload.value ? t('admin.profitWorkbench.staleData') : ''; saveNotice.value = '' }
+function clearDrafts() { drafts.value = {}; selectedIds.value = []; requiresReload.value = false; invalidateCalculation() }
 function editRow(id: string, value: string) {
+  if (busy.value) return
   drafts.value = { ...drafts.value, [id]: value }
   if (!value.trim()) selectedIds.value = selectedIds.value.filter(item => item !== id)
   else if (!selectedIds.value.includes(id)) selectedIds.value.push(id)
   invalidateCalculation()
 }
-function selectRow(id: string, selected: boolean) { selectedIds.value = selected ? [...new Set([...selectedIds.value, id])] : selectedIds.value.filter(item => item !== id); invalidateCalculation() }
+function selectRow(id: string, selected: boolean) { if (busy.value) return; selectedIds.value = selected ? [...new Set([...selectedIds.value, id])] : selectedIds.value.filter(item => item !== id); invalidateCalculation() }
 function rowCalculation(row: ProfitRecalculationGroup) { return selectedIds.value.includes(row.group_key) ? calculateProfitGroups([row], { [row.group_key]: drafts.value[row.group_key] ?? '' }) : null }
 function validDetails(response: ProfitRecalculationGroups, expectedPage: number) {
   if (!Array.isArray(response.items) || !Number.isSafeInteger(response.total) || response.total < response.items.length || response.page !== expectedPage || response.page_size !== pageSize || response.items.length > pageSize) return false
@@ -291,7 +274,7 @@ function requestLoad(nextPage: number) {
   if (hasDrafts.value) { discardPage.value = nextPage; return }
   void loadDetails(nextPage)
 }
-function confirmPageChange() { const nextPage = discardPage.value; discardPage.value = null; if (nextPage !== null) void loadDetails(nextPage) }
+function confirmPageChange() { if (busy.value) return; const nextPage = discardPage.value; discardPage.value = null; if (nextPage !== null) void loadDetails(nextPage) }
 async function loadDetails(nextPage: number, afterSave = false) {
   if (disposed) return
   const current = ++sequence
@@ -320,66 +303,77 @@ async function loadDetails(nextPage: number, afterSave = false) {
     }
   } finally { if (!disposed && current === sequence) loading.value = false }
 }
-function userInput(event: Event) { selectedUser.value = null; userSearch.value = (event.target as HTMLInputElement).value; searchSequence++; if (searchTimer) clearTimeout(searchTimer); searchTimer = setTimeout(searchUsers, 250) }
+function userInput(event: Event) { if (saving.value) return; selectedUser.value = null; userSearch.value = (event.target as HTMLInputElement).value; searchSequence++; if (searchTimer) clearTimeout(searchTimer); searchTimer = setTimeout(searchUsers, 250) }
 async function searchUsers() {
   const current = ++searchSequence
   showUserResults.value = true
   try { const users = await adminAPI.usage.searchUsers(userSearch.value); if (!disposed && current === searchSequence) userResults.value = users.map(user => ({ id: user.id, email: user.email })) }
   catch { if (!disposed && current === searchSequence) { userResults.value = []; appStore.showError(t('admin.profitWorkbench.searchFailed')) } }
 }
-function selectUser(user: Customer | null) { searchSequence++; if (searchTimer) clearTimeout(searchTimer); selectedUser.value = user; userSearch.value = user?.email ?? ''; showUserResults.value = false }
+function selectUser(user: Customer | null) { if (saving.value) return; searchSequence++; if (searchTimer) clearTimeout(searchTimer); selectedUser.value = user; userSearch.value = user?.email ?? ''; showUserResults.value = false }
 function closeUserSearch(event: FocusEvent) { if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) showUserResults.value = false }
-async function runCalculation() {
+function newRequestId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+function exactAmount(value: unknown): value is string { return typeof value === 'string' && value.length <= 120 && /^\d+(?:\.\d+)?$/.test(value) }
+function runCalculation() {
   if (busy.value || disposed) return
   errorMessage.value = validateScope()
   if (errorMessage.value) return
+  if (requiresReload.value) { errorMessage.value = t('admin.profitWorkbench.staleData'); return }
   if (!selectedIds.value.length || !calculation.value.valid) { errorMessage.value = t(calculation.value.error === 'basis' ? 'admin.profitWorkbench.unknownUpstreamBase' : 'admin.profitWorkbench.invalidSelectedRows'); return }
   if (props.mode === 'reference') { referenceVisible.value = true; return }
-  const current = sequence
-  const revision = editSequence
-  const input: ProfitRecalculationScope = { ...scope.value, rate_basis: 'upstream', group_rates: calculation.value.items.map(item => ({ user_id: item.user_id, group_id: item.group_id, multiplier: item.multiplier })) }
-  preview.value = null
-  previewing.value = true
-  try {
-    const response = await adminProfitAPI.previewProfitRecalculation(input)
-    if (response.scope.rate_basis !== 'upstream') throw new Error('Unexpected calculation basis')
-    if (!disposed && current === sequence && revision === editSequence) preview.value = response
-  } catch (error) {
-    if (!disposed && current === sequence && revision === editSequence) {
-      const reason = error && typeof error === 'object' ? error as { code?: string; reason?: string } : null
-      const code = reason?.code ?? reason?.reason
-      errorMessage.value = t(code === 'PROFIT_RECALCULATION_TOO_LARGE' ? 'admin.profitWorkbench.tooManyRequests' : code === 'UNKNOWN_UPSTREAM_BASE' || code === 'PROFIT_UPSTREAM_BASE_UNKNOWN' || code === 'UNKNOWN_PROFIT_UPSTREAM_BASE' ? 'admin.profitWorkbench.unknownUpstreamBase' : 'admin.profitWorkbench.previewFailed')
+  if (!pendingSave.value) {
+    const selected = rows.value.filter(row => selectedIds.value.includes(row.group_key))
+    if (selected.some(row => !Number.isSafeInteger(row.snapshot_max_id) || row.snapshot_max_id! <= 0 || !exactAmount(row.revenue_exact) || !exactAmount(row.upstream_base_cost_exact) || !exactAmount(row.cost_exact))) {
+      errorMessage.value = t('admin.profitWorkbench.snapshotUnavailable')
+      return
     }
+    try {
+      pendingSave.value = {
+        request_id: newRequestId(),
+        scope: { ...scope.value, rate_basis: 'upstream', group_rates: calculation.value.items.map(item => ({ user_id: item.user_id, group_id: item.group_id, multiplier: item.multiplier })) },
+        expected_groups: selected.map(row => ({ user_id: row.user_id, group_id: row.group_id, snapshot_max_id: row.snapshot_max_id!, request_count: row.request_count, revenue: row.revenue_exact!, base_cost: row.upstream_base_cost_exact!, cost: row.cost_exact! }))
+      }
+    } catch { errorMessage.value = t('admin.profitWorkbench.saveFailed'); return }
   }
-  finally { if (!disposed && current === sequence) previewing.value = false }
+  confirmOpen.value = true
 }
-function openConfirmation() { now.value = Date.now(); if (canConfirm.value && !busy.value) confirmOpen.value = true }
 function closeConfirmation() { if (!saving.value) confirmOpen.value = false }
-function conflict(error: unknown) { if (!error || typeof error !== 'object') return false; const value = error as { status?: number; code?: number | string; reason?: string; response?: { status?: number } }; return value.status === 409 || value.code === 409 || value.response?.status === 409 || /EXPIRED|STALE|CONFLICT/.test(value.reason ?? '') }
+function errorReason(error: unknown) {
+  if (!error || typeof error !== 'object') return ''
+  const value = error as { code?: unknown; reason?: unknown }
+  return typeof value.reason === 'string' ? value.reason : typeof value.code === 'string' ? value.code : ''
+}
+function conflict(error: unknown) { if (!error || typeof error !== 'object') return false; const value = error as { status?: number; code?: number | string; response?: { status?: number } }; return value.status === 409 || value.code === 409 || value.response?.status === 409 || /EXPIRED|STALE|CONFLICT/.test(errorReason(error)) }
 async function confirmSave() {
-  now.value = Date.now()
-  if (!confirmOpen.value || !canConfirm.value || busy.value || !preview.value || disposed) return
+  if (!confirmOpen.value || !canConfirm.value || busy.value || !pendingSave.value || disposed) return
   const current = sequence
-  const id = preview.value.id
-  const input = { ...preview.value.scope }
+  const input = pendingSave.value
   saving.value = true
   errorMessage.value = ''
   try {
-    await adminProfitAPI.confirmProfitRecalculation(id)
+    await adminProfitAPI.saveProfitCorrections(input)
     if (disposed || current !== sequence) return
-    preview.value = null
+    pendingSave.value = null
     confirmOpen.value = false
-    savedScope.value = input
+    savedScope.value = input.scope
     saveNotice.value = t('admin.profitWorkbench.savedLoading')
     appStore.showSuccess(t('admin.profitWorkbench.savedLoading'))
     await loadDetails(page.value, true)
   } catch (error) {
     if (disposed || current !== sequence) return
     confirmOpen.value = false
-    if (conflict(error)) { preview.value = null; errorMessage.value = t('admin.profitWorkbench.stalePreview') }
+    if (conflict(error)) { pendingSave.value = null; requiresReload.value = true; errorMessage.value = t('admin.profitWorkbench.staleData') }
+    else if (/UNKNOWN.*BASE|BASE.*UNKNOWN/.test(errorReason(error))) { pendingSave.value = null; requiresReload.value = true; errorMessage.value = t('admin.profitWorkbench.unknownUpstreamBase') }
     else errorMessage.value = t('admin.profitWorkbench.saveFailed')
   } finally { if (!disposed) saving.value = false }
 }
-onMounted(async () => { clockTimer = setInterval(() => { now.value = Date.now() }, 1000); try { const response = await adminAPI.groups.getAllIncludingInactive(); if (!disposed) groups.value = response.map(group => ({ id: group.id, name: group.name })) } catch { if (!disposed) appStore.showError(t('admin.profitWorkbench.loadGroupsFailed')) } })
-onBeforeUnmount(() => { disposed = true; sequence++; searchSequence++; if (clockTimer) clearInterval(clockTimer); if (searchTimer) clearTimeout(searchTimer) })
+onMounted(async () => { try { const response = await adminAPI.groups.getAllIncludingInactive(); if (!disposed) groups.value = response.map(group => ({ id: group.id, name: group.name })) } catch { if (!disposed) appStore.showError(t('admin.profitWorkbench.loadGroupsFailed')) } })
+onBeforeUnmount(() => { disposed = true; sequence++; searchSequence++; if (searchTimer) clearTimeout(searchTimer) })
 </script>

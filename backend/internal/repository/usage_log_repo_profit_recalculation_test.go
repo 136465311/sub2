@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"regexp"
 	"testing"
 	"time"
 
@@ -150,12 +151,40 @@ func TestProfitRecalculationRejectsInvalidAmounts(t *testing.T) {
 	}
 }
 
-func TestProfitRecalculationPersistedCostHasPriorityInAnalysis(t *testing.T) {
+func TestProfitRecalculationAnalysisScopedRuleThenPersistedCostThenOriginalPricing(t *testing.T) {
 	db, mock := newSQLMock(t)
 	input := recalculationTestInput()
 	repo := &usageLogRepository{sql: db}
 	imagePrice := 0.06
-	mock.ExpectQuery(`(?s)CASE\s+WHEN pc.cost IS NOT NULL THEN pc.cost.*AND pc.cost IS NULL.*LEFT JOIN usage_profit_costs pc ON pc.usage_log_id = ul.id`).
+	// A scoped analysis rule is authoritative when its account base is known.
+	// Without one, historical per-request costs must still beat both the manual
+	// image calculation and original request-time pricing. Match the complete
+	// ordered CASE, rather than merely checking that each branch exists.
+	costPriority := `CASE
+	 WHEN pcr.multiplier IS NOT NULL AND NOT (COALESCE(NULLIF(ul.billing_mode,''),CASE WHEN ul.image_count>0 THEN 'image' ELSE 'token' END)='image' AND ul.account_stats_cost IS NULL) THEN COALESCE(ul.account_stats_cost,ul.total_cost)*pcr.multiplier
+	 WHEN pc.cost IS NOT NULL THEN pc.cost
+	 WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image'
+	  AND COALESCE(ul.group_id, 0) = $6 AND $7::numeric > 0 THEN
+	  GREATEST(COALESCE(ul.image_count, 0), 0) * $7::numeric * COALESCE(ul.account_rate_multiplier, 1)
+	 WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image' AND ul.account_stats_cost IS NULL THEN 0
+	 ELSE COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)
+	 END AS estimated_cost`
+	// Latest matching rule only; NULL groups, half-open dates and the frozen
+	// historical membership boundary must all remain part of the join.
+	latestScopedRule := `LEFT JOIN LATERAL (
+	 SELECT rule.id,rule.multiplier FROM profit_analysis_corrections rule
+	 WHERE rule.user_id=ul.user_id
+	  AND rule.group_id IS NOT DISTINCT FROM ul.group_id
+	  AND ul.created_at>=rule.start_time AND ul.created_at<rule.end_time
+	  AND ul.id<=rule.snapshot_max_id
+	 ORDER BY rule.id DESC LIMIT 1
+	) pcr ON TRUE`
+	pattern := `(?s)` + regexp.QuoteMeta(costPriority) +
+		`.*AND ul.account_stats_cost IS NULL\s+AND pc.cost IS NULL.*` +
+		regexp.QuoteMeta(`AND (pcr.multiplier IS NULL OR ul.account_stats_cost IS NULL)`) +
+		`.*` + regexp.QuoteMeta(`LEFT JOIN usage_profit_costs pc ON pc.usage_log_id = ul.id`) +
+		`\s+` + regexp.QuoteMeta(latestScopedRule)
+	mock.ExpectQuery(pattern).
 		WithArgs(input.StartTime, input.EndTime, "UTC", int64(11), int64(31), int64(31), imagePrice).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"dimension", "dimension_key", "dimension_label", "requests", "revenue", "estimated_cost", "profit", "margin",
@@ -166,7 +195,12 @@ func TestProfitRecalculationPersistedCostHasPriorityInAnalysis(t *testing.T) {
 		ImageGroupID: 31, ImageCostPerImage: &imagePrice,
 	})
 	require.NoError(t, err)
+	require.Equal(t, 1000.0, got.Summary.Revenue)
 	require.Equal(t, 600.0, got.Summary.EstimatedCost)
+	require.Equal(t, 400.0, got.Summary.Profit)
+	require.Equal(t, 1.0, got.Summary.CostCoverage)
 	require.False(t, got.Summary.ImageCostOverrideApplied)
+	require.NotNil(t, got.CostRule)
+	require.False(t, got.CostRule.Applied)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
