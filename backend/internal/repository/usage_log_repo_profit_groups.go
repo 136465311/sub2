@@ -12,11 +12,15 @@ import (
 // ListProfitRecalculationGroups aggregates the complete filter before pagination.
 // Models and individual requests never create separate rows for the same pair.
 func (r *usageLogRepository) ListProfitRecalculationGroups(ctx context.Context, input usagestats.ProfitRecalculationInput, page, pageSize int) (*usagestats.ProfitRecalculationGroups, error) {
-	if input.CreatedBy <= 0 || (input.Scope.UserID <= 0 && input.Scope.GroupID <= 0) || !input.StartTime.Before(input.EndTime) {
+	futureOngoing := input.Scope.StartAt != "" && input.Scope.Ongoing && !input.StartTime.Before(input.EndTime)
+	if input.CreatedBy <= 0 || (input.Scope.UserID <= 0 && input.Scope.GroupID <= 0) || (!input.StartTime.Before(input.EndTime) && !futureOngoing) {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "A bounded interval and a specific user or group are required")
 	}
 	if page < 1 || page > 1000000 || pageSize < 1 || pageSize > 100 {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_PAGE", "Invalid group pagination")
+	}
+	if futureOngoing {
+		return &usagestats.ProfitRecalculationGroups{Items: make([]usagestats.ProfitRecalculationGroup, 0), Page: page, PageSize: pageSize}, nil
 	}
 	conditions := []string{"ul.actual_cost > 0", "ul.created_at >= $1", "ul.created_at < $2"}
 	args := []any{input.StartTime, input.EndTime}
@@ -55,7 +59,7 @@ func (r *usageLogRepository) ListProfitRecalculationGroups(ctx context.Context, 
 	 BOOL_AND(NOT (COALESCE(NULLIF(ul.billing_mode,''),CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END)='image' AND ul.account_stats_cost IS NULL)) AS upstream_base_known,
 	 SUM(` + profitEffectiveCostSQL("ul") + `) AS cost,
 	 BOOL_AND(` + profitEffectiveCostKnownSQL("ul") + `) AS cost_known
-	 FROM usage_logs ul LEFT JOIN usage_profit_costs pc ON pc.usage_log_id=ul.id ` + profitCorrectionJoinSQL("ul") + where + `
+	 FROM usage_logs ul LEFT JOIN usage_profit_costs pc ON pc.usage_log_id=ul.id ` + profitCorrectionJoinSQL("ul", "$1::timestamptz", "$2::timestamptz") + where + `
 	 GROUP BY ul.user_id,ul.group_id)
 	 SELECT x.user_id,COALESCE(u.email,''),x.group_id,COALESCE(g.name,''),x.request_count,x.snapshot_max_id,x.first_created_at,x.last_created_at,x.revenue,x.revenue::text,x.cost,x.cost::text,x.cost_known,x.upstream_base,x.upstream_base::text,x.upstream_base_known
 	 FROM grouped x LEFT JOIN users u ON u.id=x.user_id LEFT JOIN groups g ON g.id=x.group_id

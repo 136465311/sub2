@@ -72,13 +72,10 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 	query := fmt.Sprintf(`
 		WITH scoped AS (
 			SELECT
-				TO_CHAR(ul.created_at AT TIME ZONE $%d, 'YYYY-MM-DD') AS usage_day,
+				(ul.created_at AT TIME ZONE $%d)::date AS usage_day,
 				ul.account_id,
-				COALESCE(a.name, '') AS account_name,
 				ul.user_id,
-				COALESCE(u.email, '') AS user_email,
 				ul.group_id,
-				COALESCE(g.name, '') AS group_name,
 				%s AS model,
 				COALESCE(ul.actual_cost, 0) AS revenue,
 				CASE
@@ -109,13 +106,25 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 			FROM usage_logs ul
 			LEFT JOIN usage_profit_costs pc ON pc.usage_log_id = ul.id
 			%s
-			LEFT JOIN accounts a ON a.id = ul.account_id
-			LEFT JOIN users u ON u.id = ul.user_id
-			LEFT JOIN groups g ON g.id = ul.group_id
 			%s
 		), covered AS (
 			SELECT *, CASE WHEN unpriced_image = 1 THEN 0 ELSE revenue END AS covered_revenue
 			FROM scoped
+		), atomic AS MATERIALIZED (
+			SELECT usage_day,account_id,user_id,group_id,model,
+				COUNT(*) AS requests,SUM(revenue) AS revenue,SUM(estimated_cost) AS estimated_cost,
+				SUM(covered_revenue) AS covered_revenue,SUM(image_count) AS image_count,
+				SUM(unpriced_image) AS unpriced_image,
+				SUM(revenue) FILTER (WHERE unpriced_image = 1) AS unpriced_image_revenue,
+				SUM(image_cost_override_applied) AS image_cost_override_applied
+			FROM covered GROUP BY usage_day,account_id,user_id,group_id,model
+		), labeled AS (
+			SELECT atomic.*,COALESCE(a.name,'') AS account_name,
+				COALESCE(u.email,'') AS user_email,COALESCE(g.name,'') AS group_name
+			FROM atomic
+			LEFT JOIN accounts a ON a.id=atomic.account_id
+			LEFT JOIN users u ON u.id=atomic.user_id
+			LEFT JOIN groups g ON g.id=atomic.group_id
 		), aggregated AS (
 			SELECT
 				CASE
@@ -127,7 +136,7 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 					ELSE 'summary'
 				END AS dimension,
 				COALESCE(
-					CASE WHEN GROUPING(usage_day) = 0 THEN usage_day END,
+					CASE WHEN GROUPING(usage_day) = 0 THEN TO_CHAR(usage_day,'YYYY-MM-DD') END,
 					CASE WHEN GROUPING(account_id) = 0 THEN account_id::text END,
 					CASE WHEN GROUPING(user_id) = 0 THEN user_id::text END,
 					CASE WHEN GROUPING(group_id) = 0 THEN group_id::text END,
@@ -135,22 +144,22 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 					''
 				) AS dimension_key,
 				COALESCE(
-					CASE WHEN GROUPING(usage_day) = 0 THEN usage_day END,
+					CASE WHEN GROUPING(usage_day) = 0 THEN TO_CHAR(usage_day,'YYYY-MM-DD') END,
 					CASE WHEN GROUPING(account_id) = 0 THEN account_name END,
 					CASE WHEN GROUPING(user_id) = 0 THEN user_email END,
 					CASE WHEN GROUPING(group_id) = 0 THEN group_name END,
 					CASE WHEN GROUPING(model) = 0 THEN model END,
 					''
 				) AS dimension_label,
-				COUNT(*) AS requests,
+				COALESCE(SUM(requests), 0)::bigint AS requests,
 				COALESCE(SUM(revenue), 0) AS revenue,
 				COALESCE(SUM(estimated_cost), 0) AS estimated_cost,
 				COALESCE(SUM(covered_revenue), 0) AS covered_revenue,
 				COALESCE(SUM(image_count), 0) AS image_count,
 				COALESCE(SUM(unpriced_image), 0) AS unpriced_image_requests,
-				COALESCE(SUM(revenue) FILTER (WHERE unpriced_image = 1), 0) AS unpriced_image_revenue,
+				COALESCE(SUM(unpriced_image_revenue), 0) AS unpriced_image_revenue,
 				COALESCE(SUM(image_cost_override_applied), 0) AS image_cost_override_requests
-			FROM covered
+			FROM labeled
 			GROUP BY GROUPING SETS (
 				(),
 				(usage_day),
@@ -181,7 +190,7 @@ func (r *usageLogRepository) GetProfitAnalysis(ctx context.Context, filters usag
 		imageGroupParam, imageCostParam, imageCostParam,
 		imageGroupParam, imageCostParam,
 		imageGroupParam, imageCostParam,
-		profitCorrectionJoinSQL("ul"),
+		profitCorrectionJoinSQL("ul", "$1::timestamptz", "$2::timestamptz"),
 		buildWhere(conditions),
 	)
 

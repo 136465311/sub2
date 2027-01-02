@@ -185,11 +185,17 @@
         </span>
       </div>
 
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard :label="t('admin.profitAnalysis.customerAmount')" :value="formatMoney(report?.summary.revenue ?? 0)" color="green" :caption="t('admin.profitAnalysis.requests') + ' ' + (report?.summary.requests ?? 0).toLocaleString()" />
-        <MetricCard :label="t('admin.profitAnalysis.estimatedCost')" :value="formatMoney(report?.summary.estimated_cost ?? 0)" color="amber" :caption="coverageCaption" />
-        <MetricCard :label="t('admin.profitAnalysis.grossProfit')" :value="formatMoney(report?.summary.profit ?? 0)" :color="(report?.summary.profit ?? 0) >= 0 ? 'blue' : 'red'" :caption="t('admin.profitAnalysis.costCoverageHint')" />
-        <MetricCard :label="t('admin.profitAnalysis.margin')" :value="formatPercent(report?.summary.margin ?? 0)" :color="(report?.summary.profit ?? 0) >= 0 ? 'purple' : 'red'" :caption="report?.summary.revenue ? t('admin.profitAnalysis.marginBasis') : t('admin.profitAnalysis.zeroRevenue')" />
+      <div v-if="loadError" role="alert" class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/40 dark:bg-red-900/10 dark:text-red-300" data-test="profit-load-error">
+        <p>{{ loadError }}</p>
+        <p v-if="report" class="mt-1" data-test="profit-stale-notice">{{ t('admin.profitAnalysis.showingLastLoaded') }}</p>
+        <button type="button" class="btn btn-secondary mt-3" :disabled="loading" data-test="retry-profit-report" @click="loadReport">{{ t('admin.profitAnalysis.retryLoad') }}</button>
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" data-test="profit-metrics" :aria-busy="loading">
+        <MetricCard :label="t('admin.profitAnalysis.customerAmount')" :value="report ? formatMoney(report.summary.revenue) : '—'" color="green" :caption="report ? t('admin.profitAnalysis.requests') + ' ' + report.summary.requests.toLocaleString() : t('admin.profitAnalysis.reportUnavailable')" />
+        <MetricCard :label="t('admin.profitAnalysis.estimatedCost')" :value="report ? formatMoney(report.summary.estimated_cost) : '—'" color="amber" :caption="report ? coverageCaption : t('admin.profitAnalysis.reportUnavailable')" />
+        <MetricCard :label="t('admin.profitAnalysis.grossProfit')" :value="report ? formatMoney(report.summary.profit) : '—'" :color="(report?.summary.profit ?? 0) >= 0 ? 'blue' : 'red'" :caption="t('admin.profitAnalysis.costCoverageHint')" />
+        <MetricCard :label="t('admin.profitAnalysis.margin')" :value="report ? formatPercent(report.summary.margin) : '—'" :color="(report?.summary.profit ?? 0) >= 0 ? 'purple' : 'red'" :caption="!report ? t('admin.profitAnalysis.reportUnavailable') : report.summary.revenue ? t('admin.profitAnalysis.marginBasis') : t('admin.profitAnalysis.zeroRevenue')" />
       </div>
 
       <section class="card p-4">
@@ -198,9 +204,9 @@
           <span class="text-xs text-gray-500 dark:text-gray-400">{{ formatRange }}</span>
         </div>
         <div class="h-72">
-          <div v-if="loading" class="flex h-full items-center justify-center"><LoadingSpinner /></div>
+          <div v-if="showReportLoading" class="flex h-full items-center justify-center"><LoadingSpinner /></div>
           <Line v-else-if="chartData" :data="chartData" :options="chartOptions" />
-          <div v-else class="flex h-full items-center justify-center text-sm text-gray-500 dark:text-gray-400">{{ t('admin.profitAnalysis.noData') }}</div>
+          <div v-else class="flex h-full items-center justify-center text-sm text-gray-500 dark:text-gray-400">{{ t(report ? 'admin.profitAnalysis.noData' : 'admin.profitAnalysis.reportUnavailable') }}</div>
         </div>
       </section>
 
@@ -247,7 +253,7 @@
                 <td class="table-cell text-right tabular-nums">{{ formatPercent(row.cost_coverage) }}</td>
               </tr>
               <tr v-if="!loading && activeRows.length === 0">
-                <td colspan="8" class="px-4 py-12 text-center text-sm text-gray-500 dark:text-gray-400">{{ t('admin.profitAnalysis.noData') }}</td>
+                <td colspan="8" class="px-4 py-12 text-center text-sm text-gray-500 dark:text-gray-400">{{ t(report ? 'admin.profitAnalysis.noData' : 'admin.profitAnalysis.reportUnavailable') }}</td>
               </tr>
               <tr v-if="loading">
                 <td colspan="8" class="px-4 py-12 text-center"><LoadingSpinner /></td>
@@ -280,6 +286,7 @@ import { adminAPI } from '@/api/admin'
 import { adminProfitAPI } from '@/api/admin/profit'
 import type {
   ProfitAnalysisAccountRow,
+  ProfitAnalysisFilters,
   ProfitAnalysisGroupRow,
   ProfitAnalysisModelRow,
   ProfitAnalysisReport,
@@ -322,6 +329,7 @@ const filters = reactive<{
 }>({ group_id: null, model: '', billing_type: null })
 const loading = ref(false)
 const report = ref<ProfitAnalysisReport | null>(null)
+const loadError = ref('')
 const groups = ref<Array<{ id: number; name: string }>>([])
 const activeTab = ref<RankingTab>('accounts')
 const imageCostEnabled = ref(false)
@@ -330,6 +338,10 @@ const imageCostPerImage = ref(0.06)
 const adjustmentForm = reactive({ date: toDateString(today), direction: 'increase', amount: '', note: '' })
 const savingAdjustment = ref(false)
 const savedAdjustment = ref<ProfitAdjustment | null>(null)
+// Retain confirmed writes until leaving the page, even if a read returns an older snapshot.
+const confirmedAdjustments: ProfitAdjustment[] = []
+let reportFilters: ProfitAnalysisFilters | null = null
+const showReportLoading = computed(() => loading.value && (!report.value || JSON.stringify(reportFilters) !== JSON.stringify(buildFilters())))
 const hasEntityFilters = computed(() => Boolean(filters.account_id || filters.user_id || filters.group_id || filters.model.trim() || filters.billing_type !== null))
 const savedAdjustmentOutsideRange = computed(() => Boolean(savedAdjustment.value && (savedAdjustment.value.date < startDate.value || savedAdjustment.value.date > endDate.value)))
 
@@ -495,6 +507,10 @@ async function saveAdjustment() {
     const adjustment = await adminProfitAPI.createProfitAdjustment({ date, amount: adjustmentForm.direction === 'decrease' ? -amount : amount, note })
     if (disposed) return
     savedAdjustment.value = adjustment
+    confirmedAdjustments.push(adjustment)
+    if (report.value && reportFilters) {
+      report.value = applyConfirmedAdjustments(report.value, reportFilters)
+    }
     adjustmentForm.amount = ''
     adjustmentForm.note = ''
     // Keep the saved confirmation even if reloading the report fails, so a retry
@@ -523,6 +539,53 @@ function buildFilters() {
   }
 }
 
+// Add decimal money values without accumulating binary floating-point residues.
+function addProfitAmounts(left: number, right: number): number {
+  const decimal = (value: number) => {
+    const [coefficient, exponent = '0'] = String(value).split('e')
+    const [whole, fraction = ''] = coefficient!.split('.')
+    return { units: BigInt(whole! + fraction), scale: fraction.length - Number(exponent) }
+  }
+  const a = decimal(left)
+  const b = decimal(right)
+  const scale = Math.max(a.scale, b.scale, 0)
+  const units = a.units * 10n ** BigInt(scale - a.scale) + b.units * 10n ** BigInt(scale - b.scale)
+  return Number(`${units}e-${scale}`)
+}
+
+function adjustmentsForScope(scope: ProfitAnalysisFilters): ProfitAdjustment[] {
+  if (scope.account_id || scope.user_id || scope.group_id || scope.model || scope.billing_type !== undefined) return []
+  return confirmedAdjustments.filter((adjustment) => adjustment.date >= scope.start_date && adjustment.date <= scope.end_date)
+}
+
+function applyConfirmedAdjustments(response: ProfitAnalysisReport, scope: ProfitAnalysisFilters): ProfitAnalysisReport {
+  const missing = adjustmentsForScope(scope).filter((adjustment) => !response.adjustments?.some((entry) => entry.id === adjustment.id))
+  if (missing.length === 0) return response
+
+  const summary = { ...response.summary }
+  const daily = response.daily.map((day) => ({ ...day }))
+  // Unpriced revenue is excluded from the margin denominator, just as on the server.
+  const coveredRevenue = addProfitAmounts(summary.revenue, -summary.unpriced_image_revenue)
+  for (const adjustment of missing) {
+    summary.manual_adjustment = addProfitAmounts(summary.manual_adjustment ?? 0, adjustment.amount)
+    summary.profit = addProfitAmounts(summary.profit, adjustment.amount)
+    let day = daily.find((entry) => entry.date === adjustment.date)
+    if (!day) {
+      day = { date: adjustment.date, revenue: 0, estimated_cost: 0, profit: 0, manual_adjustment: 0 }
+      daily.push(day)
+    }
+    day.manual_adjustment = addProfitAmounts(day.manual_adjustment ?? 0, adjustment.amount)
+    day.profit = addProfitAmounts(day.profit, adjustment.amount)
+  }
+  summary.margin = coveredRevenue > 0 ? summary.profit / coveredRevenue : 0
+  return {
+    ...response,
+    summary,
+    daily: daily.sort((a, b) => a.date.localeCompare(b.date)),
+    adjustments: [...(response.adjustments ?? []), ...missing].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
+  }
+}
+
 async function loadReport() {
   if (disposed) return
   activeController?.abort()
@@ -530,13 +593,30 @@ async function loadReport() {
   activeController = controller
   const sequence = ++requestSequence
   loading.value = true
+  const scope = buildFilters()
+  loadError.value = ''
+  // Never show numbers belonging to another filter while a new request runs.
+  if (JSON.stringify(reportFilters) !== JSON.stringify(scope)) {
+    report.value = null
+    reportFilters = null
+  }
   try {
-    const response = await adminProfitAPI.getProfitAnalysis(buildFilters(), { signal: controller.signal })
-    if (sequence === requestSequence) report.value = response
+    const response = await adminProfitAPI.getProfitAnalysis(scope, { signal: controller.signal })
+    if (sequence === requestSequence) {
+      report.value = applyConfirmedAdjustments(response, scope)
+      reportFilters = scope
+    }
   } catch (error: unknown) {
-    if (controller.signal.aborted) return
-    if (sequence === requestSequence) report.value = null
-    appStore.showError(extractI18nErrorMessage(error, t, 'admin.profitAnalysis', t('admin.profitAnalysis.failedToLoad')))
+    if (controller.signal.aborted || sequence !== requestSequence || disposed) return
+    // A failed read is not a zero-profit report and does not erase the last
+    // successful result for this exact scope (or a confirmed local adjustment).
+    const failure = error && typeof error === 'object' ? error as { code?: string; status?: number } : null
+    loadError.value = failure?.code === 'ECONNABORTED' || failure?.code === 'ETIMEDOUT'
+      ? t('admin.profitAnalysis.loadTimedOut')
+      : failure?.status === 0 || failure?.code === 'ERR_NETWORK'
+        ? t('admin.profitAnalysis.loadNetworkFailed')
+        : extractI18nErrorMessage(error, t, 'admin.profitAnalysis', t('admin.profitAnalysis.failedToLoad'))
+    appStore.showError(loadError.value)
   } finally {
     if (sequence === requestSequence) loading.value = false
   }

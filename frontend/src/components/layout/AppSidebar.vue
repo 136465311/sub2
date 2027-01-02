@@ -828,8 +828,6 @@ const adminNavItems = computed((): NavItem[] => {
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
     { path: '/admin/profit-analysis', label: t('nav.profitAnalysis'), icon: ChartIcon },
-    { path: '/admin/profit-recalculation', label: t('admin.profitWorkbench.recalculate'), icon: ChartIcon },
-    { path: '/admin/profit-calculator', label: t('admin.profitWorkbench.reference'), icon: ChartIcon },
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },

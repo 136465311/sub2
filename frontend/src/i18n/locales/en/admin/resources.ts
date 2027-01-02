@@ -706,6 +706,11 @@ export default {
       clearFilters: 'Clear filters',
       loading: 'Loading profit analysis...',
       failedToLoad: 'Failed to load profit analysis',
+      reportUnavailable: 'Statistics not loaded yet',
+      loadTimedOut: 'The profit query timed out. Retry or narrow the query range; this does not mean profit is zero.',
+      loadNetworkFailed: 'Unable to connect to profit statistics. Check the connection and retry; this does not mean profit is zero.',
+      showingLastLoaded: 'Showing the last successful result for these same filters; it is not yet refreshed.',
+      retryLoad: 'Retry loading',
       zeroRevenue: 'Margin appears when revenue is greater than zero',
       costCoverageHint: 'Image requests without a cost rate are listed separately and excluded from gross profit.',
       allCostsEstimated: 'Costs use account statistics pricing and model prices'

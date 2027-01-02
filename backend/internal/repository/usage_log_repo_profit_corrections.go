@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
@@ -36,6 +37,29 @@ func (r *usageLogRepository) SaveProfitCorrections(ctx context.Context, input us
 	id, err := uuid.Parse(request.RequestID)
 	if err != nil || id == uuid.Nil || len(request.RequestID) != 36 || !input.StartTime.Before(input.EndTime) || (input.Scope.UserID <= 0 && input.Scope.GroupID <= 0) || input.Scope.RateBasis != "upstream" || input.Scope.Items != nil || input.Scope.SnapshotMaxID != 0 || strings.TrimSpace(input.Scope.Multiplier) != "" || len(input.Scope.GroupRates) == 0 || len(input.Scope.GroupRates) > 100 || len(request.ExpectedGroups) != len(input.Scope.GroupRates) {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_CORRECTIONS", "A bounded scope, request ID and selected customer/group snapshots are required")
+	}
+	// New effective-time scopes persist a time rule, not a query snapshot. The
+	// displayed snapshot still protects the confirmation amounts against races.
+	var ruleEnd any = input.EndTime
+	appliesToFuture := input.Scope.StartAt != ""
+	if appliesToFuture {
+		start, parseErr := time.Parse(time.RFC3339, input.Scope.StartAt)
+		if parseErr != nil || start.Nanosecond() != 0 || !start.Equal(input.StartTime) || input.Scope.StartDate != "" || input.Scope.EndDate != "" {
+			return nil, infraerrors.BadRequest("INVALID_PROFIT_EFFECTIVE_TIME", "Invalid effective start instant")
+		}
+		if input.Scope.Ongoing {
+			if input.Scope.EndAt != "" {
+				return nil, infraerrors.BadRequest("INVALID_PROFIT_EFFECTIVE_TIME", "Ongoing rules cannot have an ending instant")
+			}
+			ruleEnd = nil
+		} else {
+			end, parseErr := time.Parse(time.RFC3339, input.Scope.EndAt)
+			if parseErr != nil || end.Nanosecond() != 0 || !end.Equal(input.EndTime) {
+				return nil, infraerrors.BadRequest("INVALID_PROFIT_EFFECTIVE_TIME", "Invalid effective ending instant")
+			}
+		}
+	} else if input.Scope.EndAt != "" || input.Scope.Ongoing {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_EFFECTIVE_TIME", "Effective-time rules require a starting instant")
 	}
 	rates := make(map[string]decimal.Decimal, len(input.Scope.GroupRates))
 	for _, group := range input.Scope.GroupRates {
@@ -210,8 +234,8 @@ func (r *usageLogRepository) SaveProfitCorrections(ctx context.Context, input us
 		return nil, err
 	}
 	for _, item := range totals {
-		_, err = tx.ExecContext(ctx, `INSERT INTO profit_analysis_corrections(batch_id,user_id,group_id,start_time,end_time,snapshot_max_id,multiplier,request_count,revenue,base_cost,old_cost,new_cost)
-		 VALUES($1::uuid,$2,$3,$4,$5,$6,$7::numeric,$8,$9::numeric,$10::numeric,$11::numeric,$12::numeric)`, request.RequestID, item.userID, item.groupID, input.StartTime, input.EndTime, item.snapshotMaxID, item.multiplier.String(), item.requests, item.revenue.String(), item.baseCost.String(), item.oldCost.String(), item.newCost.String())
+		_, err = tx.ExecContext(ctx, `INSERT INTO profit_analysis_corrections(batch_id,user_id,group_id,start_time,end_time,snapshot_max_id,multiplier,request_count,revenue,base_cost,old_cost,new_cost,applies_to_future)
+		 VALUES($1::uuid,$2,$3,$4,$5,$6,$7::numeric,$8,$9::numeric,$10::numeric,$11::numeric,$12::numeric,$13)`, request.RequestID, item.userID, item.groupID, input.StartTime, ruleEnd, item.snapshotMaxID, item.multiplier.String(), item.requests, item.revenue.String(), item.baseCost.String(), item.oldCost.String(), item.newCost.String(), appliesToFuture)
 		if err != nil {
 			return nil, err
 		}

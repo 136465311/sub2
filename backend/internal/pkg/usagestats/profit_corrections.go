@@ -2,7 +2,8 @@ package usagestats
 
 // ProfitCorrectionExpectedGroup identifies the exact totals visible when the
 // administrator confirmed a row. These are optimistic checks, never prices to
-// trust or write directly. SnapshotMaxID freezes historical membership.
+// trust or write directly. SnapshotMaxID freezes the displayed confirmation
+// membership, not future membership of a newly saved effective-time rule.
 type ProfitCorrectionExpectedGroup struct {
 	UserID        int64  `json:"user_id"`
 	GroupID       *int64 `json:"group_id"`

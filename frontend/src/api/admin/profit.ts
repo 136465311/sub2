@@ -78,8 +78,11 @@ export interface ProfitAnalysisReport {
 }
 
 export interface ProfitRecalculationScope {
-  start_date: string
-  end_date: string
+  start_date?: string
+  end_date?: string
+  start_at?: string
+  end_at?: string
+  ongoing?: boolean
   timezone: string
   user_id?: number
   group_id?: number
@@ -231,7 +234,10 @@ export async function getProfitAnalysis(
 ): Promise<ProfitAnalysisReport> {
   const { data } = await apiClient.get<ProfitAnalysisReport>('/admin/usage/profit-analysis', {
     params: filters,
-    signal: options?.signal
+    signal: options?.signal,
+    // Aggregating a large ledger can exceed the shared 30-second request budget.
+    // Keep cancellation on scope changes, without changing other API timeouts.
+    timeout: 90000
   })
   return data
 }

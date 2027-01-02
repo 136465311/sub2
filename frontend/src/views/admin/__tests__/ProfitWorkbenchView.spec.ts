@@ -15,6 +15,8 @@ const dateRangeStub = { name: 'DateRangePicker', props: ['startDate', 'endDate']
 const dialogStub = { name: 'BaseDialog', props: ['show', 'title'], emits: ['close'], template: '<div v-if="show" role="dialog"><slot /><slot name="footer" /></div>' }
 const wrappers: VueWrapper[] = []
 const scope = { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', group_id: 31 }
+const effectiveStart = '2026-12-01T00:00:00'
+const utcTime = (local: string) => new Date(local).toISOString().replace('.000Z', 'Z')
 function detail(id: number, changes: Partial<ProfitRecalculationGroup> = {}): ProfitRecalculationGroup {
   return { group_key: `${id + 10}:31`, user_id: id + 10, user_email: `customer-${id + 10}@example.test`, group_id: 31, group_name: 'Group A', request_count: id === 1 ? 45 : 1001, snapshot_max_id: id === 1 ? 100 : 200, first_created_at: '2026-12-01T12:00:00Z', last_created_at: '2026-12-02T12:00:00Z', revenue: id === 1 ? 400 : 600, revenue_exact: id === 1 ? '400' : '600', cost: id === 1 ? 140 : 210, cost_exact: id === 1 ? '140' : '210', profit: id === 1 ? 260 : 390, cost_known: true, upstream_base_cost: id === 1 ? 140 : 210, upstream_base_cost_exact: id === 1 ? '140' : '210', upstream_base_known: true, upstream_multiplier_min: '0.8', upstream_multiplier_max: '0.8', upstream_multiplier_count: 1, upstream_multiplier_missing_records: 0, upstream_rate_source: 'account', upstream_observed_at: '2026-12-02T10:00:00Z', ...changes }
 }
@@ -24,7 +26,9 @@ function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: 
 async function mountView(mode: 'recalculate' | 'reference' = 'recalculate', realDialog = false) {
   const wrapper = mount(ProfitWorkbenchView, { props: { mode }, global: { stubs: { AppLayout: { template: '<main><slot /></main>' }, DateRangePicker: dateRangeStub, BaseDialog: realDialog ? false : dialogStub, ProfitPageNav: true, RouterLink: { props: ['to'], template: '<a><slot /></a>' }, Icon: true, teleport: true } } })
   wrappers.push(wrapper); await flushPromises()
-  wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: scope.start_date, endDate: scope.end_date }); await flushPromises()
+  if (mode === 'reference') wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: scope.start_date, endDate: scope.end_date })
+  else await wrapper.get('[data-test="effective-start"]').setValue(effectiveStart)
+  await flushPromises()
   return wrapper
 }
 async function group(wrapper: VueWrapper, label = 'Group A') { const select = wrapper.findComponent(Select); await select.get('button.select-trigger').trigger('click'); await select.findAll('[role="option"]').find(item => item.text() === label)!.trigger('click') }
@@ -48,6 +52,87 @@ beforeEach(() => {
 afterEach(() => { expect(previewProfitRecalculation).not.toHaveBeenCalled(); expect(confirmProfitRecalculation).not.toHaveBeenCalled(); wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('customer/group profit workbench', () => {
+  it('defaults to continuing second-precision rules and keeps the page navigation', async () => {
+    const wrapper = await mountView()
+    expect(wrapper.get<HTMLSelectElement>('[data-test="effective-mode"]').element.value).toBe('ongoing')
+    expect(wrapper.get('[data-test="effective-start"]').attributes('type')).toBe('datetime-local')
+    expect(wrapper.get('[data-test="effective-start"]').attributes('step')).toBe('1')
+    expect(wrapper.find('[data-test="effective-end"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="date-range"]').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'ProfitPageNav' }).exists()).toBe(true)
+    expect(wrapper.get('[data-test="effective-time-hint"]').text()).toContain(Intl.DateTimeFormat().resolvedOptions().timeZone)
+  })
+  it('sends the exact start second with a timezone and no historical-only end for ongoing rules', async () => {
+    const w = await mountView()
+    await w.get('[data-test="effective-start"]').setValue('2026-12-01T12:34:56')
+    await group(w); await query(w)
+    const requested = getProfitRecalculationGroups.mock.calls[0]![0]
+    expect(requested).toEqual(expect.objectContaining({ start_at: utcTime('2026-12-01T12:34:56'), ongoing: true, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }))
+    expect(requested).not.toHaveProperty('start_date'); expect(requested).not.toHaveProperty('end_date'); expect(requested).not.toHaveProperty('end_at')
+    await rate(w, 1, '2.45'); await calculate(w)
+    expect(w.get('[data-test="confirmation-effective-range"]').text()).toContain('effectiveForever')
+    expect(saveProfitCorrections).not.toHaveBeenCalled()
+    await confirm(w)
+    expect(saveProfitCorrections.mock.calls[0]![0].scope).toEqual(expect.objectContaining({ start_at: requested.start_at, ongoing: true }))
+    expect(saveProfitCorrections.mock.calls[0]![0].scope).not.toHaveProperty('end_at')
+  })
+  it('queries and saves a bounded half-open interval to the exact second', async () => {
+    const w = await mountView()
+    await w.get('[data-test="effective-mode"]').setValue('bounded')
+    await w.get('[data-test="effective-start"]').setValue('2026-12-01T12:34:56')
+    await w.get('[data-test="effective-end"]').setValue('2026-12-01T12:34:57')
+    expect(w.get('[data-test="effective-end"]').attributes('step')).toBe('1')
+    await group(w); await query(w); await rate(w, 1, '0.5'); await calculate(w)
+    expect(w.get('[data-test="confirmation-effective-range"]').text()).toContain('effectiveEndExclusive')
+    await confirm(w)
+    expect(getProfitRecalculationGroups.mock.calls[0]![0]).toEqual(expect.objectContaining({ start_at: utcTime('2026-12-01T12:34:56'), end_at: utcTime('2026-12-01T12:34:57'), ongoing: false }))
+    expect(saveProfitCorrections.mock.calls[0]![0].scope).toEqual(expect.objectContaining({ start_at: utcTime('2026-12-01T12:34:56'), end_at: utcTime('2026-12-01T12:34:57'), ongoing: false }))
+  })
+  it('normalizes omitted zero seconds without losing the minute or timezone', async () => {
+    const w = await mountView(); await w.get('[data-test="effective-start"]').setValue('2026-12-01T12:34')
+    await group(w); await query(w)
+    expect(getProfitRecalculationGroups.mock.calls[0]![0].start_at).toBe(utcTime('2026-12-01T12:34:00'))
+  })
+  it.each(['start', 'end', 'mode'] as const)('invalidates queried rows, drafts and pending confirmation after an effective %s change', async field => {
+    const w = await mountView(); await w.get('[data-test="effective-mode"]').setValue('bounded')
+    await w.get('[data-test="effective-end"]').setValue('2026-12-02T01:02:03')
+    await group(w); await query(w); await rate(w, 1, '0.5'); await calculate(w)
+    expect(w.find('[data-test="confirm-save"]').exists()).toBe(true)
+    await w.get(`[data-test="effective-${field}"]`).setValue(field === 'mode' ? 'ongoing' : field === 'start' ? '2026-12-01T00:00:01' : '2026-12-02T01:02:04')
+    expect(w.find('[data-test="confirm-save"]').exists()).toBe(false)
+    expect(w.find('[data-test="detail-list"]').exists()).toBe(false)
+    expect(saveProfitCorrections).not.toHaveBeenCalled()
+    await query(w)
+    expect(row(w, 1).get<HTMLInputElement>('[data-test="row-multiplier"]').element.value).toBe('')
+  })
+  it('rejects an empty or non-increasing exact interval before querying', async () => {
+    const w = await mountView(); await group(w)
+    await w.get('[data-test="effective-start"]').setValue(''); await query(w)
+    expect(w.get('[role="alert"]').text()).toContain('invalidEffectiveTime')
+    await w.get('[data-test="effective-mode"]').setValue('bounded')
+    await w.get('[data-test="effective-start"]').setValue('2026-12-01T12:34:56')
+    await w.get('[data-test="effective-end"]').setValue('2026-12-01T12:34:56'); await query(w)
+    expect(w.get('[role="alert"]').text()).toContain('invalidEffectiveTime')
+    expect(getProfitRecalculationGroups).not.toHaveBeenCalled()
+  })
+  it('explains why a future-start empty list cannot yet supply a pair to save', async () => {
+    getProfitRecalculationGroups.mockResolvedValueOnce(details({ items: [], total: 0 }))
+    const w = await mountView(); await w.get('[data-test="effective-start"]').setValue('2099-01-01T01:02:03')
+    await group(w); await query(w)
+    expect(w.text()).toContain('noEffectiveRecords')
+    expect(w.find('[data-test="run-calculation"]').exists()).toBe(false)
+    expect(saveProfitCorrections).not.toHaveBeenCalled()
+  })
+  it('retains date-only read-only reference calculation without continuing-rule fields', async () => {
+    const w = await ready('reference')
+    expect(w.find('[data-test="date-range"]').exists()).toBe(true)
+    expect(w.find('[data-test="effective-mode"]').exists()).toBe(false)
+    expect(getProfitRecalculationGroups.mock.calls[0]![0]).toEqual(expect.objectContaining({ start_date: scope.start_date, end_date: scope.end_date }))
+    expect(getProfitRecalculationGroups.mock.calls[0]![0]).not.toHaveProperty('ongoing')
+    await rate(w, 1, '0.5'); await calculate(w)
+    expect(saveProfitCorrections).not.toHaveBeenCalled()
+    expect(w.find('[data-test="calculation-result"]').exists()).toBe(true)
+  })
   it('has no aggregate multiplier and does not query or write on mount', async () => {
     const wrapper = await mountView()
     expect(wrapper.find('[data-test="scope-multiplier"]').exists()).toBe(false)
@@ -57,7 +142,7 @@ describe('customer/group profit workbench', () => {
   })
   it('queries scoped paginated rows with initially empty per-row multipliers', async () => {
     const wrapper = await ready()
-    expect(getProfitRecalculationGroups).toHaveBeenCalledWith(expect.objectContaining({ start_date: scope.start_date, end_date: scope.end_date, group_id: 31, page: 1, page_size: 20 }))
+    expect(getProfitRecalculationGroups).toHaveBeenCalledWith(expect.objectContaining({ start_at: utcTime(effectiveStart), ongoing: true, group_id: 31, page: 1, page_size: 20 }))
     expect(wrapper.findAll('[data-test="detail-row"]')).toHaveLength(2)
     expect(row(wrapper, 1).get<HTMLInputElement>('[data-test="row-multiplier"]').element.value).toBe('')
     expect(row(wrapper, 1).get('[data-test="row-new-cost"]').text()).toBe('—')
@@ -262,13 +347,13 @@ describe('customer/group profit workbench', () => {
     await w.get('[data-test="confirm-save"]').trigger('click');await w.get('[data-test="confirm-save"]').trigger('click')
     expect(saveProfitCorrections).toHaveBeenCalledTimes(1)
     expect(row(w,1).get('[data-test="row-multiplier"]').attributes('disabled')).toBeDefined()
-    w.findComponent(dateRangeStub).vm.$emit('change',{startDate:'2026-11-01',endDate:'2026-11-02'})
-    w.findComponent(dateRangeStub).vm.$emit('update:startDate','2026-11-01');w.findComponent(dateRangeStub).vm.$emit('update:endDate','2026-11-02')
+    await w.get('[data-test="effective-start"]').setValue('2026-11-01T01:02:03')
+    await w.get('[data-test="effective-mode"]').setValue('bounded')
     await flushPromises();expect(w.findAll('[data-test="detail-row"]')).toHaveLength(2)
     getProfitRecalculationGroups.mockResolvedValue(details({items:[detail(1,{cost:70,cost_exact:'70',profit:330,upstream_rate_source:'override',upstream_multiplier_min:'0.5',upstream_multiplier_max:'0.5'}),detail(2)]}))
     pending.resolve(saveResult(saveProfitCorrections.mock.calls[0]![0]));await flushPromises()
     expect(getProfitRecalculationGroups).toHaveBeenCalledTimes(2);expect(getProfitAnalysis).not.toHaveBeenCalled()
-    expect(getProfitRecalculationGroups.mock.calls[1]![0]).toEqual(expect.objectContaining({start_date:scope.start_date,end_date:scope.end_date}))
+    expect(getProfitRecalculationGroups.mock.calls[1]![0]).toEqual(expect.objectContaining({start_at:utcTime(effectiveStart),ongoing:true}))
     expect(row(w,1).get('[data-test="old-cost"]').text()).toContain('70.0000')
     expect(row(w,1).get('[data-test="old-multiplier"]').text()).toBe('0.500000×')
     expect(row(w,2).get('[data-test="old-cost"]').text()).toContain('210.0000')

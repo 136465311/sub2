@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,16 +170,9 @@ func TestProfitRecalculationAnalysisScopedRuleThenPersistedCostThenOriginalPrici
 	 WHEN COALESCE(NULLIF(ul.billing_mode, ''), CASE WHEN ul.image_count > 0 THEN 'image' ELSE 'token' END) = 'image' AND ul.account_stats_cost IS NULL THEN 0
 	 ELSE COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)
 	 END AS estimated_cost`
-	// Latest matching rule only; NULL groups, half-open dates and the frozen
-	// historical membership boundary must all remain part of the join.
-	latestScopedRule := `LEFT JOIN LATERAL (
-	 SELECT rule.id,rule.multiplier FROM profit_analysis_corrections rule
-	 WHERE rule.user_id=ul.user_id
-	  AND rule.group_id IS NOT DISTINCT FROM ul.group_id
-	  AND ul.created_at>=rule.start_time AND ul.created_at<rule.end_time
-	  AND ul.id<=rule.snapshot_max_id
-	 ORDER BY rule.id DESC LIMIT 1
-	) pcr ON TRUE`
+	// The shared helper is separately checked for disjoint latest-rule cells.
+	// Match its full generated join here while preserving ordered cost fallback.
+	latestScopedRule := strings.TrimSpace(profitCorrectionJoinSQL("ul", "$1::timestamptz", "$2::timestamptz"))
 	pattern := `(?s)` + regexp.QuoteMeta(costPriority) +
 		`.*AND ul.account_stats_cost IS NULL\s+AND pc.cost IS NULL.*` +
 		regexp.QuoteMeta(`AND (pcr.multiplier IS NULL OR ul.account_stats_cost IS NULL)`) +

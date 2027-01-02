@@ -121,6 +121,233 @@ afterEach(() => {
 })
 
 describe('ProfitAnalysisView mounted interactions', () => {
+  it('cancels decimal adjustments to strict zero profit and trend when reads remain stale', async () => {
+    const empty = report({ requests: 0, revenue: 0, estimated_cost: 0, profit: 0, margin: 0 })
+    empty.daily[0] = { date: '2026-12-01', revenue: 0, estimated_cost: 0, profit: 0, manual_adjustment: 0 }
+    getProfitAnalysis.mockResolvedValue(empty)
+    let adjustmentID = 0
+    createProfitAdjustment.mockImplementation(async (input) => ({ ...input, id: ++adjustmentID, created_at: '2026-12-01T12:00:00Z' }))
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: '2026-12-01', endDate: '2026-12-01' })
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-date').setValue('2026-12-01')
+    for (const [direction, amount] of [['increase', '0.1'], ['increase', '0.2'], ['decrease', '0.3']]) {
+      await wrapper.get('#profit-adjustment-direction').setValue(direction)
+      await wrapper.get('#profit-adjustment-amount').setValue(amount)
+      await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+      await flushPromises()
+    }
+
+    const state = wrapper.vm.$ as unknown as { setupState: { report: ProfitAnalysisReport } }
+    expect(state.setupState.report.summary.profit).toBe(0)
+    expect(state.setupState.report.daily[0]!.profit).toBe(0)
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe('$0.0000')
+    expect(wrapper.findComponent({ name: 'Line' }).props('data').datasets[2].data).toEqual([0])
+    expect(createProfitAdjustment).toHaveBeenCalledTimes(3)
+  })
+
+  it('excludes unpriced revenue from the immediate margin and inserts sorted adjustment-only days without changing rankings', async () => {
+    const original = report({ revenue: 15, unpriced_image_revenue: 5, unpriced_image_requests: 1 })
+    original.daily = [
+      { date: '2026-12-03', revenue: 0, estimated_cost: 0, profit: 0, manual_adjustment: 0 },
+      { date: '2026-12-01', revenue: 15, estimated_cost: 6, profit: 4, manual_adjustment: 0 }
+    ]
+    getProfitAnalysis.mockResolvedValue(original)
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: '2026-12-01', endDate: '2026-12-03' })
+    await flushPromises()
+    const ranking = wrapper.get('tbody tr').text()
+    const refresh = deferred<ProfitAnalysisReport>()
+    getProfitAnalysis.mockReturnValueOnce(refresh.promise)
+    await wrapper.get('#profit-adjustment-date').setValue('2026-12-02')
+    await wrapper.get('#profit-adjustment-amount').setValue('2')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe('$6.0000')
+    expect(metricValue(wrapper, 'admin.profitAnalysis.margin')).toBe('60.00%')
+    const chart = wrapper.findComponent({ name: 'Line' }).props('data')
+    expect(chart.labels).toEqual(['2026-12-01', '2026-12-02', '2026-12-03'])
+    expect(chart.datasets.map((dataset: { data: number[] }) => dataset.data)).toEqual([[15, 0, 0], [6, 0, 0], [4, 2, 0]])
+    expect(wrapper.get('tbody tr').text()).toBe(ranking)
+    refresh.resolve(original)
+    await flushPromises()
+    expect(metricValue(wrapper, 'admin.profitAnalysis.margin')).toBe('60.00%')
+    expect(wrapper.get('tbody tr').text()).toBe(ranking)
+  })
+
+  it('clears a confirmed global report when a later entity-filtered refresh fails', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: '2026-12-01', endDate: '2026-12-01' })
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-date').setValue('2026-12-01')
+    await wrapper.get('#profit-adjustment-amount').setValue('2')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe('$6.0000')
+
+    getProfitAnalysis.mockRejectedValueOnce({ message: 'Filtered read failed' })
+    await choose(wrapper, 0, 'Other group')
+    expect(lastFilters().group_id).toBe(32)
+    expect(showError).toHaveBeenCalledWith('Filtered read failed')
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe('—')
+    expect(wrapper.find('[data-test="profit-load-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="trend"]').exists()).toBe(false)
+    expect(wrapper.get('tbody').text()).not.toContain('Banana account')
+    expect(wrapper.find('[data-test="adjustment-history"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="adjustment-saved"]').exists()).toBe(true)
+  })
+
+  it('hides a previous-scope trend while a changed date range is still loading', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-test="trend"]').exists()).toBe(true)
+    const refresh = deferred<ProfitAnalysisReport>()
+    getProfitAnalysis.mockReturnValueOnce(refresh.promise)
+    wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: '2026-12-02', endDate: '2026-12-02' })
+    await flushPromises()
+    expect(wrapper.find('[data-test="trend"]').exists()).toBe(false)
+
+    const scoped = report()
+    scoped.daily[0] = { ...scoped.daily[0]!, date: '2026-12-02' }
+    refresh.resolve(scoped)
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'Line' }).props('data').labels).toEqual(['2026-12-02'])
+  })
+
+  it.each([
+    ['increase', 2.125, 6.125],
+    ['decrease', -2.125, 1.875]
+  ])('immediately applies a confirmed %s adjustment while refresh is pending and reconciles stale snapshots without double counting', async (direction, amount, profit) => {
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: '2026-12-01', endDate: '2026-12-01' })
+    await flushPromises()
+    const currentFilters = { ...lastFilters() }
+    const refresh = deferred<ProfitAnalysisReport>()
+    getProfitAnalysis.mockReturnValueOnce(refresh.promise)
+    await wrapper.get('#profit-adjustment-date').setValue('2026-12-01')
+    await wrapper.get('#profit-adjustment-direction').setValue(direction)
+    await wrapper.get('#profit-adjustment-amount').setValue('2.125')
+    await wrapper.get('#profit-adjustment-note').setValue('Confirmed adjustment')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(createProfitAdjustment).toHaveBeenCalledTimes(1)
+    expect(lastFilters()).toEqual(currentFilters)
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe(`$${Number(profit).toFixed(4)}`)
+    expect(metricValue(wrapper, 'admin.profitAnalysis.margin')).toBe(`${(Number(profit) * 10).toFixed(2)}%`)
+    expect(wrapper.findComponent({ name: 'Line' }).props('data').datasets[2].data).toEqual([profit])
+    expect(wrapper.get('[data-test="adjustment-total"]').text()).toContain(`${Number(amount) < 0 ? '-' : '+'}$2.1250`)
+    expect(wrapper.get('[data-test="adjustment-history"]').findAll('li')).toHaveLength(1)
+    expect(wrapper.get('[data-test="adjustment-history"]').text()).toContain('Confirmed adjustment')
+    expect(wrapper.get('[data-test="adjustment-saved"]').exists()).toBe(true)
+
+    refresh.resolve(report())
+    await flushPromises()
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe(`$${Number(profit).toFixed(4)}`)
+    expect(wrapper.findComponent({ name: 'Line' }).props('data').datasets[2].data).toEqual([profit])
+    expect(wrapper.get('[data-test="adjustment-history"]').findAll('li')).toHaveLength(1)
+
+    const updated = report({ profit: Number(profit), margin: Number(profit) / 10, manual_adjustment: Number(amount) })
+    updated.daily[0] = { ...updated.daily[0]!, profit: Number(profit), manual_adjustment: Number(amount) }
+    updated.adjustments = [{ id: 1, date: '2026-12-01', amount: Number(amount), note: 'Confirmed adjustment', created_at: '2026-12-01T12:00:00Z' }]
+    getProfitAnalysis.mockResolvedValueOnce(updated)
+    await button(wrapper, 'admin.profitAnalysis.refresh').trigger('click')
+    await flushPromises()
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe(`$${Number(profit).toFixed(4)}`)
+    expect(wrapper.findComponent({ name: 'Line' }).props('data').datasets[2].data).toEqual([profit])
+    expect(wrapper.get('[data-test="adjustment-history"]').findAll('li')).toHaveLength(1)
+    expect(createProfitAdjustment).toHaveBeenCalledTimes(1)
+    expect(showError).not.toHaveBeenCalled()
+  })
+
+  it('retains confirmed totals, trend and history when the post-save report refresh fails', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: '2026-12-01', endDate: '2026-12-01' })
+    await flushPromises()
+    getProfitAnalysis.mockRejectedValueOnce({ message: 'Read failed after save' })
+    await wrapper.get('#profit-adjustment-date').setValue('2026-12-01')
+    await wrapper.get('#profit-adjustment-amount').setValue('1.25')
+    await wrapper.get('#profit-adjustment-note').setValue('Saved despite refresh failure')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(showError).toHaveBeenCalledWith('Read failed after save')
+    expect(createProfitAdjustment).toHaveBeenCalledTimes(1)
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe('$5.2500')
+    expect(wrapper.findComponent({ name: 'Line' }).props('data').datasets[2].data).toEqual([5.25])
+    expect(wrapper.get('[data-test="adjustment-history"]').text()).toContain('Saved despite refresh failure')
+    expect(wrapper.get('[data-test="adjustment-saved"]').exists()).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('#profit-adjustment-amount').element.value).toBe('')
+  })
+
+  it.each(['entity filter', 'date range'])('does not merge a global adjustment into a different %s selected while saving', async (scopeChange) => {
+    const save = deferred<{ id: number; date: string; amount: number; note: string; created_at: string }>()
+    createProfitAdjustment.mockReturnValueOnce(save.promise)
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: '2026-12-01', endDate: '2026-12-01' })
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-date').setValue('2026-12-01')
+    await wrapper.get('#profit-adjustment-amount').setValue('2')
+    await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+    await flushPromises()
+
+    const scoped = report({ profit: 12, margin: 1.2 })
+    scoped.daily[0] = { ...scoped.daily[0]!, date: scopeChange === 'date range' ? '2026-12-02' : '2026-12-01', profit: 12 }
+    getProfitAnalysis.mockResolvedValueOnce(scoped)
+    if (scopeChange === 'entity filter') {
+      await choose(wrapper, 0, 'Other group')
+    } else {
+      wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: '2026-12-02', endDate: '2026-12-02' })
+      await flushPromises()
+    }
+    const refresh = deferred<ProfitAnalysisReport>()
+    getProfitAnalysis.mockReturnValueOnce(refresh.promise)
+    save.resolve({ id: 1, date: '2026-12-01', amount: 2, note: '', created_at: '2026-12-01T12:00:00Z' })
+    await flushPromises()
+
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe('$12.0000')
+    expect(wrapper.find('[data-test="adjustment-history"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="adjustment-saved"]').exists()).toBe(true)
+    if (scopeChange === 'entity filter') expect(lastFilters().group_id).toBe(32)
+    else expect(lastFilters()).toEqual(expect.objectContaining({ start_date: '2026-12-02', end_date: '2026-12-02' }))
+
+    refresh.resolve(scoped)
+    await flushPromises()
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe('$12.0000')
+    expect(wrapper.findComponent({ name: 'Line' }).props('data').datasets[2].data).toEqual([12])
+    expect(wrapper.find('[data-test="adjustment-history"]').exists()).toBe(false)
+  })
+
+  it('reconciles consecutive six-decimal adjustments exactly when reads remain stale', async () => {
+    let adjustmentID = 0
+    createProfitAdjustment.mockImplementation(async (input) => ({ ...input, id: ++adjustmentID, created_at: '2026-12-01T12:00:00Z' }))
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent(dateRangeStub).vm.$emit('change', { startDate: '2026-12-01', endDate: '2026-12-01' })
+    await flushPromises()
+    await wrapper.get('#profit-adjustment-date').setValue('2026-12-01')
+    for (const [direction, amount] of [['increase', '0.100001'], ['increase', '0.200002'], ['decrease', '0.300003']]) {
+      await wrapper.get('#profit-adjustment-direction').setValue(direction)
+      await wrapper.get('#profit-adjustment-amount').setValue(amount)
+      await wrapper.get('[data-test="adjustment-form"]').trigger('submit')
+      await flushPromises()
+    }
+
+    expect(createProfitAdjustment).toHaveBeenCalledTimes(3)
+    expect(metricValue(wrapper, 'admin.profitAnalysis.grossProfit')).toBe('$4.0000')
+    expect(wrapper.findComponent({ name: 'Line' }).props('data').datasets[2].data).toEqual([4])
+    expect(wrapper.get('[data-test="adjustment-total"]').text()).toContain('$0.0000')
+    expect(wrapper.get('[data-test="adjustment-history"]').findAll('li')).toHaveLength(3)
+    expect(showError).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['increase', 2.125, 6.125],
     ['decrease', -2.125, 1.875]
@@ -452,7 +679,8 @@ describe('ProfitAnalysisView mounted interactions', () => {
     await choose(wrapper, 0, 'Other group')
     expect(lastFilters().group_id).toBe(32)
     expect(showError).toHaveBeenCalledWith('internal error')
-    expect(metricValue(wrapper, 'admin.profitAnalysis.customerAmount')).toBe('$0.0000')
+    expect(metricValue(wrapper, 'admin.profitAnalysis.customerAmount')).toBe('—')
+    expect(wrapper.find('[data-test="profit-load-error"]').exists()).toBe(true)
     expect(wrapper.get('tbody').text()).not.toContain('Banana account')
     expect(wrapper.find('[data-test="trend"]').exists()).toBe(false)
     await button(wrapper, 'admin.profitAnalysis.refresh').trigger('click')

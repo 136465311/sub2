@@ -75,6 +75,10 @@ func newProfitRecalculationPostgresFixture(t *testing.T) *sql.DB {
 	require.NoError(t, err)
 	_, err = db.Exec(string(migration))
 	require.NoError(t, err)
+	migration, err = migrations.FS.ReadFile("259_profit_effective_time_rules.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(migration))
+	require.NoError(t, err)
 	return db
 }
 

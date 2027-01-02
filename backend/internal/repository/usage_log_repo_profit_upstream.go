@@ -59,7 +59,7 @@ func loadProfitGroupUpstreamRates(ctx context.Context, q sqlExecutor, input usag
 	}
 	conditions = append(conditions, "("+strings.Join(pairs, " OR ")+")")
 	rows, err := q.QueryContext(ctx, `SELECT ul.user_id,ul.group_id,COALESCE(pcr.multiplier,pc.upstream_multiplier)::text,a.rate_multiplier::text,(a.id IS NOT NULL),COUNT(*)
-	 FROM usage_logs ul LEFT JOIN usage_profit_costs pc ON pc.usage_log_id=ul.id `+profitCorrectionJoinSQL("ul")+`LEFT JOIN accounts a ON a.id=ul.account_id `+buildWhere(conditions)+`
+	 FROM usage_logs ul LEFT JOIN usage_profit_costs pc ON pc.usage_log_id=ul.id `+profitCorrectionJoinSQL("ul", "$1::timestamptz", "$2::timestamptz")+`LEFT JOIN accounts a ON a.id=ul.account_id `+buildWhere(conditions)+`
 	 GROUP BY ul.user_id,ul.group_id,COALESCE(pcr.multiplier,pc.upstream_multiplier),a.rate_multiplier,(a.id IS NOT NULL)`, args...)
 	if err != nil {
 		return err

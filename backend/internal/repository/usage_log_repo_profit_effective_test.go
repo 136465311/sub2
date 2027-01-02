@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,45 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProfitCorrectionRuleCellsPreserveWindowAndFutureSemantics(t *testing.T) {
+	join := profitCorrectionJoinSQL("ul", "$1::timestamptz", "$2::timestamptz")
+	require.Contains(t, join, "candidate_rules AS MATERIALIZED")
+	require.Equal(t, 1, strings.Count(join, "FROM profit_analysis_corrections"))
+	require.Contains(t, join, "WHERE start_time<$2::timestamptz AND (end_time IS NULL OR end_time>$1::timestamptz)")
+	require.Contains(t, join, "pcr.group_id IS NOT DISTINCT FROM ul.group_id")
+	require.Contains(t, join, "ul.created_at>=pcr.start_time AND ul.created_at<pcr.end_time")
+	require.Contains(t, join, "CASE WHEN applies_to_future THEN 9223372036854775807::bigint ELSE snapshot_max_id END")
+	require.Contains(t, join, "ORDER BY r.id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING")
+	require.Contains(t, join, "after_id<through_id")
+	require.Contains(t, join, "ul.id>pcr.after_id AND ul.id<=pcr.through_id")
+	require.NotContains(t, join, "LATERAL")
+	require.NotContains(t, join, "generate_subscripts")
+	// Direct rule-read probes may intentionally have no report-window arguments.
+	require.NotContains(t, profitCorrectionJoinSQL("ul"), "$1")
+	require.Contains(t, profitCorrectionJoinSQL("ul"), "'infinity'::timestamptz")
+}
+
+func TestProfitCorrectionFutureOngoingQueriesReturnEmptyWithoutDatabase(t *testing.T) {
+	input := recalculationTestInput()
+	input.Scope.StartDate, input.Scope.EndDate = "", ""
+	input.Scope.StartAt, input.Scope.Ongoing = "2099-01-01T00:00:01Z", true
+	input.StartTime = time.Date(2099, 1, 1, 0, 0, 1, 0, time.UTC)
+	input.EndTime = time.Date(2098, 12, 31, 0, 0, 0, 0, time.UTC)
+	repo := &usageLogRepository{}
+	groups, err := repo.ListProfitRecalculationGroups(context.Background(), input, 1, 20)
+	require.NoError(t, err)
+	require.Empty(t, groups.Items)
+	require.NotNil(t, groups.Items)
+	require.Zero(t, groups.Total)
+	details, err := repo.ListProfitRecalculationDetails(context.Background(), input, 1, 20)
+	require.NoError(t, err)
+	require.Empty(t, details.Items)
+	require.NotNil(t, details.Items)
+	input.Scope.StartAt, input.Scope.Ongoing = "", false
+	_, err = repo.ListProfitRecalculationGroups(context.Background(), input, 1, 20)
+	require.Error(t, err)
+}
 
 // Seed only immutable rules to test every read path independently of the save
 // endpoint's validation and transaction tests.

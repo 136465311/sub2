@@ -57,6 +57,20 @@ func (h *UsageHandler) listProfitRecalculationRows(c *gin.Context, grouped bool)
 		response.BadRequest(c, "Invalid user_id, group_id, page or page_size")
 		return
 	}
+	ongoing := false
+	if values, provided := c.Request.URL.Query()["ongoing"]; provided {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+			response.BadRequest(c, "ongoing must be true or false")
+			return
+		}
+		ongoing = values[0] == "true"
+	}
+	for _, key := range []string{"start_at", "end_at", "start_date", "end_date", "timezone"} {
+		if values, provided := c.Request.URL.Query()[key]; provided && len(values) != 1 {
+			response.BadRequest(c, "Time filters must not be repeated")
+			return
+		}
+	}
 	_, snapshotProvided := c.Request.URL.Query()["snapshot_max_id"]
 	_, groupRatesProvided := c.Request.URL.Query()["group_rates"]
 	_, rateBasisProvided := c.Request.URL.Query()["rate_basis"]
@@ -67,6 +81,7 @@ func (h *UsageHandler) listProfitRecalculationRows(c *gin.Context, grouped bool)
 	input := usagestats.ProfitRecalculationInput{
 		Scope: usagestats.ProfitRecalculationScope{
 			StartDate: c.Query("start_date"), EndDate: c.Query("end_date"), Timezone: c.Query("timezone"),
+			StartAt: c.Query("start_at"), EndAt: c.Query("end_at"), Ongoing: ongoing,
 			UserID: userID, GroupID: groupID,
 		},
 		CreatedBy: subject.UserID,

@@ -703,6 +703,11 @@ export default {
       clearFilters: '清除筛选',
       loading: '正在加载利润分析...',
       failedToLoad: '加载利润分析失败',
+      reportUnavailable: '尚未取得统计数据',
+      loadTimedOut: '利润统计查询超时，请稍后重试或缩小查询范围；这不代表利润为 0。',
+      loadNetworkFailed: '未能连接到利润统计服务，请检查连接后重试；这不代表利润为 0。',
+      showingLastLoaded: '以下保留上次成功加载的相同筛选结果，尚未刷新到最新数据。',
+      retryLoad: '重新加载',
       zeroRevenue: '有收入时显示毛利率',
       costCoverageHint: '未覆盖成本的按次生图单独显示，不计入毛利估算。',
       allCostsEstimated: '成本按账号统计定价和模型价格估算'

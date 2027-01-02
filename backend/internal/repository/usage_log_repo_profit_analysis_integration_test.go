@@ -360,5 +360,9 @@ func newProfitAnalysisIntegrationDB(t *testing.T, ctx context.Context) *sql.DB {
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, string(migration))
 	require.NoError(t, err)
+	migration, err = migrations.FS.ReadFile("259_profit_effective_time_rules.sql")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, string(migration))
+	require.NoError(t, err)
 	return db
 }

@@ -5,8 +5,13 @@ import "time"
 // ProfitRecalculationScope is an intersection: a date interval and at least one
 // specific usage owner or group. Multiplier is applied to actual consumption.
 type ProfitRecalculationScope struct {
-	StartDate  string                         `json:"start_date"`
-	EndDate    string                         `json:"end_date"`
+	StartDate string `json:"start_date"`
+	EndDate   string `json:"end_date"`
+	// StartAt/EndAt are explicit RFC3339 whole-second instants. Ongoing has no
+	// ending instant; list queries stop at now but saved rules keep applying.
+	StartAt    string                         `json:"start_at,omitempty"`
+	EndAt      string                         `json:"end_at,omitempty"`
+	Ongoing    bool                           `json:"ongoing,omitempty"`
 	Timezone   string                         `json:"timezone"`
 	UserID     int64                          `json:"user_id"`
 	GroupID    int64                          `json:"group_id"`

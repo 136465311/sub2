@@ -6,6 +6,20 @@ vi.mock('../../client', () => ({ apiClient: { post, get } }))
 
 beforeEach(() => { post.mockReset(); get.mockReset() })
 describe('profit recalculation API', () => {
+  it.each([
+    { start_at: '2026-12-01T12:34:56+08:00', ongoing: true },
+    { start_at: '2026-12-01T12:34:56+08:00', end_at: '2026-12-01T12:34:57+08:00', ongoing: false }
+  ])('preserves exact timestamp-rule boundaries without converting to date-only scope %#', async interval => {
+    const scope: ProfitRecalculationScope = { ...interval, timezone: 'Asia/Shanghai', user_id: 11, group_id: 31 }
+    get.mockResolvedValue({ data: { items: [], total: 0, page: 1, page_size: 20 } })
+    await adminProfitAPI.getProfitRecalculationGroups(scope)
+    expect(get).toHaveBeenCalledWith('/admin/usage/profit-recalculations/groups', { params: scope })
+    const input: ProfitCorrectionSaveRequest = { request_id: '11111111-1111-4111-8111-111111111111', scope: { ...scope, rate_basis: 'upstream', group_rates: [{ user_id: 11, group_id: 31, multiplier: '2.450000' }] }, expected_groups: [{ user_id: 11, group_id: 31, snapshot_max_id: 2, request_count: 2, revenue: '1000', base_cost: '350', cost: '350' }] }
+    post.mockResolvedValue({ data: { request_id: input.request_id, saved_groups: 1, matched_records: 2, new_cost: '857.500000', new_profit: '142.500000' } })
+    await adminProfitAPI.saveProfitCorrections(input)
+    expect(post).toHaveBeenCalledWith('/admin/usage/profit-recalculations/save', input)
+    expect(input.scope).not.toHaveProperty('start_date'); expect(input.scope).not.toHaveProperty('end_date')
+  })
   it('directly saves scoped analysis rules with exact aggregate strings and an idempotency key', async () => {
     const input: ProfitCorrectionSaveRequest = { request_id: '11111111-1111-4111-8111-111111111111', scope: { start_date: '2026-12-01', end_date: '2026-12-02', timezone: 'UTC', user_id: 11, rate_basis: 'upstream', group_rates: [{ user_id: 11, group_id: null, multiplier: '2.450000' }] }, expected_groups: [{ user_id: 11, group_id: null, snapshot_max_id: 200000, request_count: 162417, revenue: '51532.7448150000', base_cost: '18404.4572920000', cost: '47851.588959200000' }] }
     const result = { request_id: input.request_id, saved_groups: 1, matched_records: 162417, new_cost: '45090.920365', new_profit: '6441.824450' }

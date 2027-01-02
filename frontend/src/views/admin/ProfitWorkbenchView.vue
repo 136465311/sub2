@@ -10,9 +10,29 @@
       <form class="card space-y-4 p-4" data-test="scope-form" novalidate @submit.prevent="requestLoad(1)">
         <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.profitWorkbench.scopeTitle') }}</h2>
         <fieldset :disabled="busy" class="grid gap-4 sm:grid-cols-3">
-          <div>
+          <div v-if="mode === 'reference'">
             <label class="input-label">{{ t('admin.profitWorkbench.timeRange') }}</label>
             <DateRangePicker v-model:start-date="editableStartDate" v-model:end-date="editableEndDate" @change="changeDates" />
+          </div>
+          <div v-else class="space-y-3 sm:col-span-3">
+            <div class="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label for="profit-effective-mode" class="input-label">{{ t('admin.profitWorkbench.effectiveMode') }}</label>
+                <select id="profit-effective-mode" v-model="editableEffectiveMode" class="input" data-test="effective-mode">
+                  <option value="ongoing">{{ t('admin.profitWorkbench.effectiveOngoing') }}</option>
+                  <option value="bounded">{{ t('admin.profitWorkbench.effectiveBounded') }}</option>
+                </select>
+              </div>
+              <div>
+                <label for="profit-effective-start" class="input-label">{{ t('admin.profitWorkbench.effectiveStart') }}</label>
+                <input id="profit-effective-start" v-model="editableEffectiveStart" type="datetime-local" step="1" required class="input" data-test="effective-start" />
+              </div>
+              <div v-if="effectiveMode === 'bounded'">
+                <label for="profit-effective-end" class="input-label">{{ t('admin.profitWorkbench.effectiveEnd') }}</label>
+                <input id="profit-effective-end" v-model="editableEffectiveEnd" type="datetime-local" step="1" required class="input" data-test="effective-end" />
+              </div>
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400" data-test="effective-time-hint">{{ t('admin.profitWorkbench.effectiveTimezone') }}: {{ localTimezone }} · {{ t(effectiveMode === 'ongoing' ? 'admin.profitWorkbench.effectiveOngoingHint' : 'admin.profitWorkbench.effectiveBoundedHint') }}</p>
           </div>
           <div>
             <label class="input-label">{{ t('admin.profitWorkbench.group') }}</label>
@@ -87,7 +107,7 @@
                 <td class="whitespace-nowrap px-3 py-3 text-right font-medium tabular-nums" data-test="row-new-cost">{{ rowCalculation(row)?.valid ? money(rowCalculation(row)!.cost) : '—' }}</td>
                 <td class="whitespace-nowrap px-3 py-3 text-right font-medium tabular-nums" data-test="row-new-profit">{{ rowCalculation(row)?.valid ? money(rowCalculation(row)!.profit) : '—' }}</td>
               </tr>
-              <tr v-if="!loading && !rows.length"><td colspan="11" class="px-4 py-10 text-center text-gray-500">{{ t('admin.profitWorkbench.noRecords') }}</td></tr>
+              <tr v-if="!loading && !rows.length"><td colspan="11" class="px-4 py-10 text-center text-gray-500">{{ t(mode === 'recalculate' ? 'admin.profitWorkbench.noEffectiveRecords' : 'admin.profitWorkbench.noRecords') }}</td></tr>
             </tbody>
           </table>
         </div>
@@ -119,7 +139,7 @@
 
       <BaseDialog :show="confirmOpen" :title="t('admin.profitWorkbench.confirmTitle')" :show-close-button="!saving" :close-on-escape="!saving" :close-on-click-outside="false" @close="closeConfirmation">
         <div class="space-y-4">
-          <p class="text-sm leading-6 text-gray-700 dark:text-gray-200">{{ confirmationScopeLabel }}</p>
+          <p class="text-sm leading-6 text-gray-700 dark:text-gray-200" data-test="confirmation-effective-range">{{ confirmationScopeLabel }}</p>
           <p class="text-sm text-gray-700 dark:text-gray-200">{{ t('admin.profitWorkbench.matchedRecords') }}: {{ confirmationRequestCount.toLocaleString() }}</p>
           <ul class="max-h-48 space-y-1 overflow-auto text-xs text-gray-600 dark:text-gray-300" data-test="confirm-row-rates"><li v-for="item in pendingSave?.scope.group_rates ?? []" :key="profitGroupKey(item.user_id, item.group_id)">{{ selectedGroupLabel(item.user_id, item.group_id) }} · {{ item.multiplier }}×</li></ul>
           <p class="text-sm leading-6 text-amber-800 dark:text-amber-200">{{ t('admin.profitWorkbench.confirmWarning') }}</p>
@@ -157,6 +177,12 @@ const start = new Date(today)
 start.setDate(start.getDate() - 29)
 const startDate = ref(dateString(start))
 const endDate = ref(dateString(today))
+const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const effectiveMode = ref<'ongoing' | 'bounded'>('ongoing')
+const effectiveStart = ref(`${dateString(start)}T00:00:00`)
+const tomorrow = new Date(today)
+tomorrow.setDate(tomorrow.getDate() + 1)
+const effectiveEnd = ref(`${dateString(tomorrow)}T00:00:00`)
 const groupId = ref<number | null>(null)
 const groups = ref<Array<{ id: number; name: string }>>([])
 type Customer = { id: number; email: string }
@@ -188,14 +214,17 @@ let sequence = 0
 let searchSequence = 0
 let disposed = false
 let searchTimer: ReturnType<typeof setTimeout> | undefined
-const scope = computed<ProfitRecalculationDetailsFilters>(() => ({ start_date: startDate.value, end_date: endDate.value, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(selectedUser.value ? { user_id: selectedUser.value.id } : {}), ...(groupId.value ? { group_id: groupId.value } : {}) }))
-const scopeKey = computed(() => JSON.stringify([props.mode, scope.value, userSearch.value]))
+const scope = computed<ProfitRecalculationDetailsFilters>(() => ({ ...(props.mode === 'reference' ? { start_date: startDate.value, end_date: endDate.value } : { start_at: localTimestamp(effectiveStart.value) ?? '', ongoing: effectiveMode.value === 'ongoing', ...(effectiveMode.value === 'bounded' ? { end_at: localTimestamp(effectiveEnd.value) ?? '' } : {}) }), timezone: localTimezone, ...(selectedUser.value ? { user_id: selectedUser.value.id } : {}), ...(groupId.value ? { group_id: groupId.value } : {}) }))
+const scopeKey = computed(() => JSON.stringify([props.mode, scope.value, effectiveStart.value, effectiveEnd.value, userSearch.value]))
 const groupOptions = computed(() => [{ value: null, label: t('admin.profitWorkbench.allGroups') }, ...groups.value.map(group => ({ value: group.id, label: group.name }))])
 const selectedEdits = computed(() => Object.fromEntries(selectedIds.value.map(id => [id, drafts.value[id] ?? ''])))
 const calculation = computed(() => calculateProfitGroups(rows.value, selectedEdits.value))
 const hasDrafts = computed(() => selectedIds.value.length > 0 || Object.values(drafts.value).some(value => value.trim() !== ''))
 const editableStartDate = computed({ get: () => startDate.value, set: (value: string) => { if (!saving.value) startDate.value = value } })
 const editableEndDate = computed({ get: () => endDate.value, set: (value: string) => { if (!saving.value) endDate.value = value } })
+const editableEffectiveMode = computed({ get: () => effectiveMode.value, set: (value: 'ongoing' | 'bounded') => { if (!saving.value) effectiveMode.value = value } })
+const editableEffectiveStart = computed({ get: () => effectiveStart.value, set: (value: string) => { if (!saving.value) effectiveStart.value = value } })
+const editableEffectiveEnd = computed({ get: () => effectiveEnd.value, set: (value: string) => { if (!saving.value) effectiveEnd.value = value } })
 const editableGroupId = computed({ get: () => groupId.value, set: (value: number | null) => { if (!saving.value) groupId.value = value } })
 const canConfirm = computed(() => !!pendingSave.value && !requiresReload.value && calculation.value.valid && selectedIds.value.length > 0)
 const confirmationRequestCount = computed(() => pendingSave.value?.expected_groups.reduce((sum, item) => sum + item.request_count, 0) ?? 0)
@@ -204,9 +233,10 @@ const confirmationScopeLabel = computed(() => {
   if (!chosen) return ''
   const group = chosen.group_id ? groups.value.find(item => item.id === chosen.group_id)?.name ?? `#${chosen.group_id}` : t('admin.profitWorkbench.allGroups')
   const user = chosen.user_id ? selectedUser.value?.email ?? `#${chosen.user_id}` : t('admin.profitWorkbench.allCustomers')
-  return `${chosen.start_date} — ${chosen.end_date} · ${group} · ${user}`
+  const interval = chosen.start_at ? `${rowDate(chosen.start_at)} — ${chosen.ongoing ? t('admin.profitWorkbench.effectiveForever') : `${rowDate(chosen.end_at ?? '')} (${t('admin.profitWorkbench.effectiveEndExclusive')})`}` : `${chosen.start_date} — ${chosen.end_date}`
+  return `${interval} · ${localTimezone} · ${group} · ${user}`
 })
-const overviewLink = computed(() => ({ path: '/admin/profit-analysis', query: savedScope.value ? { start_date: savedScope.value.start_date, end_date: savedScope.value.end_date, ...(savedScope.value.group_id ? { group_id: String(savedScope.value.group_id) } : {}), ...(savedScope.value.user_id ? { user_id: String(savedScope.value.user_id) } : {}) } : {} }))
+const overviewLink = computed(() => ({ path: '/admin/profit-analysis', query: savedScope.value ? { start_date: savedScope.value.start_at ? dateString(new Date(savedScope.value.start_at)) : savedScope.value.start_date, end_date: savedScope.value.start_at ? dateString(savedScope.value.ongoing ? new Date() : new Date(Date.parse(savedScope.value.end_at ?? '') - 1)) : savedScope.value.end_date, ...(savedScope.value.group_id ? { group_id: String(savedScope.value.group_id) } : {}), ...(savedScope.value.user_id ? { user_id: String(savedScope.value.user_id) } : {}) } : {} }))
 const resultMetrics = computed(() => [
   { label: t('admin.profitWorkbench.consumption'), value: money(calculation.value.revenue), test: 'result-revenue' },
   { label: t('admin.profitWorkbench.cost'), value: money(calculation.value.cost), test: 'result-cost' },
@@ -234,11 +264,26 @@ function groupLabel(row: ProfitRecalculationGroup) { return `${row.user_email ||
 function upstreamRateSource(row: ProfitRecalculationGroup) { return t(`admin.profitWorkbench.${row.upstream_rate_source === 'override' ? 'upstreamRateCorrected' : row.upstream_rate_source === 'account' ? 'upstreamRateAccount' : row.upstream_rate_source === 'mixed' ? 'upstreamRateMixed' : 'upstreamRateUnknown'}`) }
 function selectedGroupLabel(userId: number, groupId: number | null) { const row = rows.value.find(item => item.group_key === profitGroupKey(userId, groupId)); return row ? groupLabel(row) : `#${userId} / ${groupId === null ? t('admin.profitWorkbench.ungrouped') : `#${groupId}`}` }
 function validDate(value: string) { if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < '0001-01-01') return false; const date = new Date(`${value}T00:00:00Z`); return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value }
+function localTimestamp(value: string): string | null {
+  // Native inputs may serialize an exact second as :ss.000. Never round a
+  // nonzero fraction silently, but accept this equivalent whole-second form.
+  const wholeSecond = value.replace(/\.0{1,3}$/, '')
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(wholeSecond) || wholeSecond < '0001-01-01') return null
+  const normalized = wholeSecond.length === 16 ? `${wholeSecond}:00` : wholeSecond
+  const date = new Date(normalized)
+  if (!Number.isFinite(date.getTime())) return null
+  const actual = `${dateString(date)}T${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:${String(date.getSeconds()).padStart(2, '0')}`
+  return actual === normalized ? date.toISOString().replace('.000Z', 'Z') : null
+}
 function validMultiplier(value: string) { const raw = value.trim(); return /^\d+(?:\.\d{1,6})?$/.test(raw) && raw.length <= 20 && Number.isFinite(Number(raw)) && Number(raw) <= 1000000 }
 function validateScope() {
   if (userSearch.value.trim() && !selectedUser.value) return t('admin.profitWorkbench.selectCustomer')
   if (!scope.value.group_id && !scope.value.user_id) return t('admin.profitWorkbench.invalidScope')
-  if (!validDate(startDate.value) || !validDate(endDate.value) || startDate.value > endDate.value || (Date.parse(`${endDate.value}T00:00:00Z`) - Date.parse(`${startDate.value}T00:00:00Z`)) / 86400000 >= 366) return t('admin.profitWorkbench.invalidDate')
+  if (props.mode === 'recalculate') {
+    const from = localTimestamp(effectiveStart.value)
+    const to = effectiveMode.value === 'bounded' ? localTimestamp(effectiveEnd.value) : null
+    if (!from || (effectiveMode.value === 'bounded' && (!to || Date.parse(from) >= Date.parse(to)))) return t('admin.profitWorkbench.invalidEffectiveTime')
+  } else if (!validDate(startDate.value) || !validDate(endDate.value) || startDate.value > endDate.value || (Date.parse(`${endDate.value}T00:00:00Z`) - Date.parse(`${startDate.value}T00:00:00Z`)) / 86400000 >= 366) return t('admin.profitWorkbench.invalidDate')
   return ''
 }
 function changeDates(range: { startDate: string; endDate: string }) { if (saving.value) return; startDate.value = range.startDate; endDate.value = range.endDate }

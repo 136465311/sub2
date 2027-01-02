@@ -28,6 +28,7 @@ type profitRecalculationGroupsRepository interface {
 }
 
 var profitRecalculationMultiplierPattern = regexp.MustCompile(`^\d+(?:\.\d{1,6})?$`)
+var profitCorrectionInstantPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$`)
 
 // PreviewProfitRecalculation validates the exact scope and requests a persisted,
 // expiring preview. The repository must not update accounting costs here.
@@ -37,6 +38,9 @@ func (s *UsageService) PreviewProfitRecalculation(ctx context.Context, input usa
 		return nil, err
 	}
 	scope := &input.Scope
+	if scope.StartAt != "" {
+		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "Effective-time multiplier rules must use direct confirmation, not legacy previews")
+	}
 	if scope.RateBasis != "" && (scope.RateBasis != "upstream" || scope.GroupRates == nil) {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_RATE_BASIS", "Upstream multipliers require explicit grouped selections")
 	}
@@ -156,6 +160,8 @@ func normalizeProfitRecalculationScope(input usagestats.ProfitRecalculationInput
 	}
 	scope.StartDate = strings.TrimSpace(scope.StartDate)
 	scope.EndDate = strings.TrimSpace(scope.EndDate)
+	scope.StartAt = strings.TrimSpace(scope.StartAt)
+	scope.EndAt = strings.TrimSpace(scope.EndAt)
 	scope.Timezone = strings.TrimSpace(scope.Timezone)
 	if scope.Timezone == "" {
 		scope.Timezone = timezone.Location().String()
@@ -163,6 +169,38 @@ func normalizeProfitRecalculationScope(input usagestats.ProfitRecalculationInput
 	location, err := time.LoadLocation(scope.Timezone)
 	if err != nil {
 		return input, infraerrors.BadRequest("INVALID_PROFIT_TIMEZONE", "Invalid timezone")
+	}
+	if scope.StartAt != "" || scope.EndAt != "" || scope.Ongoing {
+		if scope.StartAt == "" || scope.StartDate != "" || scope.EndDate != "" || (scope.Ongoing && scope.EndAt != "") || (!scope.Ongoing && scope.EndAt == "") {
+			return input, infraerrors.BadRequest("INVALID_PROFIT_EFFECTIVE_TIME", "Use a precise start instant and either ongoing mode or a precise ending instant, without calendar-date filters")
+		}
+		parseInstant := func(raw string) (time.Time, error) {
+			if !profitCorrectionInstantPattern.MatchString(raw) {
+				return time.Time{}, fmt.Errorf("RFC3339 whole-second instant required")
+			}
+			instant, parseErr := time.Parse(time.RFC3339, raw)
+			if parseErr != nil || instant.UTC().Year() < 1 || instant.UTC().Year() > 9999 {
+				return time.Time{}, fmt.Errorf("invalid RFC3339 instant")
+			}
+			return instant.UTC(), nil
+		}
+		input.StartTime, err = parseInstant(scope.StartAt)
+		if err != nil {
+			return input, infraerrors.BadRequest("INVALID_PROFIT_EFFECTIVE_TIME", "Start time must be a valid RFC3339 instant with timezone and whole-second precision")
+		}
+		scope.StartAt = input.StartTime.Format(time.RFC3339)
+		if scope.Ongoing {
+			// This is only the read boundary for the current list. A confirmed
+			// ongoing rule is persisted with a NULL end and includes future usage.
+			input.EndTime = time.Now().UTC()
+		} else {
+			input.EndTime, err = parseInstant(scope.EndAt)
+			if err != nil || !input.StartTime.Before(input.EndTime) {
+				return input, infraerrors.BadRequest("INVALID_PROFIT_EFFECTIVE_TIME", "End time must be a later RFC3339 whole-second instant; the ending instant is exclusive")
+			}
+			scope.EndAt = input.EndTime.Format(time.RFC3339)
+		}
+		return input, nil
 	}
 	// UTC date arithmetic counts calendar days, unaffected by DST transitions.
 	firstDay, startErr := time.Parse("2006-01-02", scope.StartDate)

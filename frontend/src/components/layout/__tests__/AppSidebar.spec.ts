@@ -9,6 +9,17 @@ const componentSource = readFileSync(componentPath, 'utf8')
 const stylePath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../style.css')
 const styleSource = readFileSync(stylePath, 'utf8')
 
+describe('AppSidebar profit navigation', () => {
+  it('keeps only the profit-analysis sidebar entry while retaining the in-page routes', () => {
+    expect(componentSource.match(/path: '\/admin\/profit-analysis'/g)).toHaveLength(1)
+    expect(componentSource).not.toContain("path: '/admin/profit-recalculation'")
+    expect(componentSource).not.toContain("path: '/admin/profit-calculator'")
+    const pageNav = readFileSync(resolve(dirname(componentPath), '../profit/ProfitPageNav.vue'), 'utf8')
+    expect(pageNav).toContain("path: '/admin/profit-recalculation'")
+    expect(pageNav).toContain("path: '/admin/profit-calculator'")
+  })
+})
+
 describe('AppSidebar custom SVG styles', () => {
   it('does not override uploaded SVG fill or stroke colors', () => {
     expect(componentSource).toContain('.sidebar-svg-icon {')

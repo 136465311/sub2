@@ -13,7 +13,8 @@ import (
 // create a preview, update costs, or substitute an account multiplier for a
 // consumption-based multiplier entered by the administrator.
 func (r *usageLogRepository) ListProfitRecalculationDetails(ctx context.Context, input usagestats.ProfitRecalculationInput, page, pageSize int) (*usagestats.ProfitRecalculationDetails, error) {
-	if input.CreatedBy <= 0 || (input.Scope.UserID <= 0 && input.Scope.GroupID <= 0) || !input.StartTime.Before(input.EndTime) {
+	futureOngoing := input.Scope.StartAt != "" && input.Scope.Ongoing && !input.StartTime.Before(input.EndTime)
+	if input.CreatedBy <= 0 || (input.Scope.UserID <= 0 && input.Scope.GroupID <= 0) || (!input.StartTime.Before(input.EndTime) && !futureOngoing) {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_SCOPE", "A bounded interval and a specific user or group are required")
 	}
 	if page < 1 {
@@ -24,6 +25,9 @@ func (r *usageLogRepository) ListProfitRecalculationDetails(ctx context.Context,
 	}
 	if pageSize > 100 || page > 10000000 {
 		return nil, infraerrors.BadRequest("INVALID_PROFIT_PAGE", "Page size must not exceed 100")
+	}
+	if futureOngoing {
+		return &usagestats.ProfitRecalculationDetails{Items: make([]usagestats.ProfitRecalculationDetail, 0), Page: page, PageSize: pageSize}, nil
 	}
 	conditions := []string{"ul.actual_cost > 0", "ul.created_at >= $1", "ul.created_at < $2"}
 	args := []any{input.StartTime, input.EndTime}
@@ -64,7 +68,7 @@ func (r *usageLogRepository) ListProfitRecalculationDetails(ctx context.Context,
 		` + profitEffectiveCostKnownSQL("ul") + `
 		FROM usage_logs ul
 		LEFT JOIN usage_profit_costs pc ON pc.usage_log_id=ul.id
-		` + profitCorrectionJoinSQL("ul") + `LEFT JOIN users u ON u.id=ul.user_id
+		` + profitCorrectionJoinSQL("ul", "$1::timestamptz", "$2::timestamptz") + `LEFT JOIN users u ON u.id=ul.user_id
 		LEFT JOIN groups g ON g.id=ul.group_id ` + where +
 		fmt.Sprintf(` ORDER BY ul.created_at DESC, ul.id DESC LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
 	args = append(args, pageSize, int64(page-1)*int64(pageSize))
